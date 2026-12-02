@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "underwriting"
+version = "0.1.0"
+description = "Multi-agent personal auto underwriting pipeline (intake, enrichment, risk scoring, recommendation)"
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = [
+    "openai>=3.62,<4",
+    "langgraph>=1.2,<2",
+    "pydantic>=2.14,<3",
+    "python-dotenv>=1.2,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2,<10",
+    "pytest-randomly>=5.1,<6",
+    "ruff>=0.17,<0.18",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# langsmith (installed with langgraph) auto-registers a pytest plugin; we don't use LangSmith.
+addopts = "--strict-markers -p no:langsmith_plugin"
+markers = [
+    "slow: calls the real Azure OpenAI deployment (deselect with -m 'not slow')",
+    "eval: paid API call; skipped when AZURE_OPENAI_API_KEY is not set",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
