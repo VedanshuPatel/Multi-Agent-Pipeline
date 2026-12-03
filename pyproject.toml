@@ -46,3 +46,7 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+# Sort our imports as first-party even before a module exists (tests are committed first).
+known-first-party = ["underwriting"]
