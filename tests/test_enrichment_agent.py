@@ -30,105 +30,100 @@ ASSESSMENT = EnrichmentAssessment(
 )
 
 
-class FakeDriverRecords:
-    """A DriverRecordRepository over a dict that remembers every license looked up."""
-
-    def __init__(self, records):
-        self.looked_up = []
-        self._records = records
-
-    def find(self, license_number):
-        self.looked_up.append(license_number)
-        return self._records.get(license_number)
+@pytest.fixture
+def records(fake_driver_records):
+    return fake_driver_records({"D5550199": RECORD})
 
 
-def _enriched(llm, intake=INTAKE, records=None):
-    records = records if records is not None else FakeDriverRecords({"D5550199": RECORD})
+@pytest.fixture
+def no_records(fake_driver_records):
+    return fake_driver_records({})
+
+
+def _enriched(llm, records, intake=INTAKE):
     return enrichment_agent(intake, records, llm)
 
 
 # ---------- enrichment_agent: records found ----------
-def test_enrichment_agent_looks_up_record_by_intake_license_number(fake_llm):
-    records = FakeDriverRecords({"D5550199": RECORD})
-
-    _enriched(fake_llm(ASSESSMENT), records=records)
+def test_enrichment_agent_looks_up_record_by_intake_license_number(fake_llm, records):
+    _enriched(fake_llm(ASSESSMENT), records)
 
     assert records.looked_up == ["D5550199"]
 
 
-def test_enrichment_agent_includes_found_violations_unchanged(fake_llm):
-    assert _enriched(fake_llm(ASSESSMENT))["violations"] == RECORD["violations"]
+def test_enrichment_agent_includes_found_violations_unchanged(fake_llm, records):
+    assert _enriched(fake_llm(ASSESSMENT), records)["violations"] == RECORD["violations"]
 
 
-def test_enrichment_agent_includes_found_license_status(fake_llm):
-    assert _enriched(fake_llm(ASSESSMENT))["license_status"] == "valid"
+def test_enrichment_agent_includes_found_license_status(fake_llm, records):
+    assert _enriched(fake_llm(ASSESSMENT), records)["license_status"] == "valid"
 
 
-def test_enrichment_agent_sends_records_to_llm(fake_llm):
+def test_enrichment_agent_sends_records_to_llm(fake_llm, records):
     llm = fake_llm(ASSESSMENT)
 
-    _enriched(llm)
+    _enriched(llm, records)
 
     assert json.loads(llm.calls[0]["prompt"])["records"] == RECORD
 
 
-def test_enrichment_agent_uses_versioned_enrichment_prompt(fake_llm):
+def test_enrichment_agent_uses_versioned_enrichment_prompt(fake_llm, records):
     llm = fake_llm(ASSESSMENT)
 
-    _enriched(llm)
+    _enriched(llm, records)
 
     assert llm.calls[0]["instructions"] == prompts.ENRICHMENT.instructions
 
 
-def test_enrichment_agent_returns_llm_undisclosed_items(fake_llm):
-    assert _enriched(fake_llm(ASSESSMENT))["undisclosed_items"] == ASSESSMENT.undisclosed_items
+def test_enrichment_agent_returns_llm_undisclosed_items(fake_llm, records):
+    enrichment = _enriched(fake_llm(ASSESSMENT), records)
+
+    assert enrichment["undisclosed_items"] == ASSESSMENT.undisclosed_items
 
 
 def test_enrichment_agent_undisclosed_items_against_clean_record_raise_invalid_llm_response(
-    fake_llm,
+    fake_llm, fake_driver_records
 ):
-    records = FakeDriverRecords({"D5550199": CLEAN_RECORD})
+    clean_records = fake_driver_records({"D5550199": CLEAN_RECORD})
 
     with pytest.raises(InvalidLLMResponse):
-        _enriched(fake_llm(ASSESSMENT), records=records)
+        _enriched(fake_llm(ASSESSMENT), clean_records)
 
 
 # ---------- enrichment_agent: no record ----------
-def test_enrichment_agent_unknown_license_marks_record_not_found(exploding_llm):
-    assert _enriched(exploding_llm, records=FakeDriverRecords({}))["record_found"] is False
+def test_enrichment_agent_unknown_license_marks_record_not_found(exploding_llm, no_records):
+    assert _enriched(exploding_llm, no_records)["record_found"] is False
 
 
-def test_enrichment_agent_unknown_license_does_not_call_llm(exploding_llm):
-    _enriched(exploding_llm, records=FakeDriverRecords({}))  # raises if the LLM is called
+def test_enrichment_agent_unknown_license_does_not_call_llm(exploding_llm, no_records):
+    _enriched(exploding_llm, no_records)  # raises if the LLM is called
 
 
-def test_enrichment_agent_missing_license_number_skips_lookup(exploding_llm):
-    records = FakeDriverRecords({"D5550199": RECORD})
-
-    _enriched(exploding_llm, intake=INTAKE | {"license_number": None}, records=records)
+def test_enrichment_agent_missing_license_number_skips_lookup(exploding_llm, records):
+    _enriched(exploding_llm, records, intake=INTAKE | {"license_number": None})
 
     assert records.looked_up == []
 
 
-def test_enrichment_agent_not_found_results_are_independent(exploding_llm):
-    first = _enriched(exploding_llm, records=FakeDriverRecords({}))
+def test_enrichment_agent_not_found_results_are_independent(exploding_llm, no_records):
+    first = _enriched(exploding_llm, no_records)
     first["violations"].append({"date": "2026-01-01", "type": "DUI"})
 
-    second = _enriched(exploding_llm, records=FakeDriverRecords({}))
+    second = _enriched(exploding_llm, no_records)
 
     assert second["violations"] == []
 
 
 # ---------- enrichment_agent: input ----------
-def test_enrichment_agent_empty_intake_raises_value_error(exploding_llm):
+def test_enrichment_agent_empty_intake_raises_value_error(exploding_llm, records):
     with pytest.raises(ValueError):
-        _enriched(exploding_llm, intake={})
+        _enriched(exploding_llm, records, intake={})
 
 
-def test_enrichment_agent_does_not_mutate_intake(fake_llm):
+def test_enrichment_agent_does_not_mutate_intake(fake_llm, records):
     intake = copy.deepcopy(INTAKE)
 
-    _enriched(fake_llm(ASSESSMENT), intake=intake)
+    _enriched(fake_llm(ASSESSMENT), records, intake=intake)
 
     assert intake == INTAKE
 

@@ -9,6 +9,8 @@ Fixtures:
 - `fake_llm`: the FakeLLM class. `fake_llm(output, ...)` builds a stub LLM that answers each
   call with the given output matching the requested schema, and records every call.
 - `exploding_llm`: an LLM that fails the test if it is ever called.
+- `fake_driver_records`: the FakeDriverRecords class. `fake_driver_records({license: record})`
+  builds a DriverRecordRepository over a dict that remembers every license looked up.
 - `real_llm`: the real LLM (Azure primary + OVHcloud fallback) from `bootstrap`, slow tests only.
 - `applications`: the mock applications in `data/`, by case ID, read through the repository.
 - `driver_records`: the mock driver records in `data/`, as a `DriverRecordRepository`.
@@ -58,6 +60,18 @@ def _exploding_llm(**kwargs):
     raise AssertionError("the LLM must not be called in this situation")
 
 
+class FakeDriverRecords:
+    """Stub and spy: a DriverRecordRepository over a dict that remembers every lookup."""
+
+    def __init__(self, records):
+        self.looked_up = []
+        self._records = records
+
+    def find(self, license_number):
+        self.looked_up.append(license_number)
+        return self._records.get(license_number)
+
+
 @pytest.fixture
 def fake_llm():
     return FakeLLM
@@ -66,6 +80,11 @@ def fake_llm():
 @pytest.fixture
 def exploding_llm():
     return _exploding_llm
+
+
+@pytest.fixture
+def fake_driver_records():
+    return FakeDriverRecords
 
 
 @pytest.fixture(scope="session")
