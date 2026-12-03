@@ -241,12 +241,15 @@ def _agent_attributes(name, inputs, output=None):
     return attributes
 
 
-def _answered_call_attributes(input_tokens, cached_input_tokens, output_tokens):
+def _answered_call_attributes(
+    input_tokens, cached_input_tokens, output_tokens, model=FALLBACK_MODEL, cache_write_tokens=0
+):
     return {
         KIND: "LLM",
-        SpanAttributes.LLM_MODEL_NAME: FALLBACK_MODEL,
+        SpanAttributes.LLM_MODEL_NAME: model,
         SpanAttributes.LLM_TOKEN_COUNT_PROMPT: input_tokens,
         SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ: cached_input_tokens,
+        SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE: cache_write_tokens,
         SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: output_tokens,
     }
 
@@ -299,8 +302,26 @@ ENRICHMENT_STEP = _span(
     "14:22:02.000",
     "14:22:02.900",
 )
+# Azure answered directly. Of its 2,000 input tokens, 400 were written to the prompt cache:
+# (1,600 x $11 + 400 x $13.75 + 500 x $55) per 1M tokens = $0.0506.
+ENRICHMENT_CALL = _span(
+    "llm_call",
+    7,
+    6,
+    _answered_call_attributes(2000, 0, 500, model="gpt-6-astra-2026-09-22", cache_write_tokens=400),
+    "14:22:02.050",
+    "14:22:02.850",
+)
 # Out of start order on purpose: the printer orders steps by start time.
-CASE_SPANS = [ENRICHMENT_STEP, SECOND_ANSWER, FIRST_ANSWER, FAILED_CALL, INTAKE_STEP, CASE]
+CASE_SPANS = [
+    ENRICHMENT_CALL,
+    ENRICHMENT_STEP,
+    SECOND_ANSWER,
+    FIRST_ANSWER,
+    FAILED_CALL,
+    INTAKE_STEP,
+    CASE,
+]
 
 FAILED_CASE = _span(
     "underwriting_case",
@@ -326,6 +347,31 @@ FAILED_STEP = _span(
         )
     ],
     status=Status(StatusCode.ERROR, "TransientLLMError: simulated timeout"),
+)
+
+
+def _one_step_case(call_attributes, case_end):
+    """A case with one step that made one LLM call."""
+    return [
+        _span("underwriting_case", 1, None, _case_attributes(), "14:22:00.000", case_end),
+        _span(
+            "risk_scoring_agent",
+            2,
+            1,
+            _agent_attributes("risk_scoring_agent", {"intake": {}}, {"risk": {}}),
+            "14:22:00.100",
+            "14:22:00.900",
+        ),
+        _span("llm_call", 3, 2, call_attributes, "14:22:00.200", "14:22:00.800"),
+    ]
+
+
+# 10,000 output tokens x $55 per 1M = $0.55, over the $0.25 budget; 8 s, over the 5 s budget.
+EXPENSIVE_SLOW_CASE = _one_step_case(
+    _answered_call_attributes(0, 0, 10_000, model="gpt-6-astra"), "14:22:08.000"
+)
+UNPRICED_CASE = _one_step_case(
+    _answered_call_attributes(1000, 0, 100, model="some-other-model"), "14:22:01.000"
 )
 
 
@@ -365,12 +411,22 @@ def test_format_case_trace_step_line_shows_step_agent_status_attempts_timestamp_
 
 def test_format_case_trace_usage_line_sums_tokens_of_every_answered_llm_call(lines):
     assert (
-        f"  model {FALLBACK_MODEL}  input_tokens 1412  cached_input_tokens 256  output_tokens 388"
+        f"  model {FALLBACK_MODEL}  input_tokens 1412  cached_input_tokens 256  "
+        "output_tokens 388  cost_usd 0.0000"
     ) in lines
 
 
-def test_format_case_trace_step_without_llm_call_shows_no_model_and_zero_tokens(lines):
-    assert "  model -  input_tokens 0  cached_input_tokens 0  output_tokens 0" in lines
+def test_format_case_trace_usage_line_prices_the_calls_of_the_step(lines):
+    assert (
+        "  model gpt-6-astra-2026-09-22  input_tokens 2000  cached_input_tokens 0  "
+        "output_tokens 500  cost_usd 0.0506"
+    ) in lines
+
+
+def test_format_case_trace_step_without_llm_call_shows_no_model_and_zero_tokens(failed_lines):
+    assert (
+        "  model -  input_tokens 0  cached_input_tokens 0  output_tokens 0  cost_usd 0.0000"
+    ) in failed_lines
 
 
 def test_format_case_trace_prints_full_input_as_indented_json(printout):
@@ -408,6 +464,7 @@ def test_format_case_trace_summary_names_its_columns(lines):
         "input_tokens",
         "cached_input_tokens",
         "output_tokens",
+        "cost_usd",
         "model",
     ]
 
@@ -422,13 +479,47 @@ def test_format_case_trace_summary_row_shows_step_totals(lines):
         "1412",
         "256",
         "388",
+        "0.0000",
         FALLBACK_MODEL,
     ]
 
 
-def test_format_case_trace_summary_total_sums_tokens_and_shows_case_duration(lines):
+def test_format_case_trace_summary_total_sums_tokens_and_cost_and_shows_case_duration(lines):
     # The case's own duration (3000 ms), not the sum of its steps (2740 ms).
-    assert _summary_row(lines, "total") == ["total", "3000", "1412", "256", "388"]
+    assert _summary_row(lines, "total") == ["total", "3000", "3412", "256", "888", "0.0506"]
+
+
+# ---------- format_case_trace: cost and latency against the budgets ----------
+def test_format_case_trace_shows_case_cost_within_budget(lines):
+    assert "  cost_usd 0.0506 per case: within the 0.25 budget" in lines
+
+
+def test_format_case_trace_shows_case_latency_within_real_time_budget(lines):
+    assert "  latency_ms 3000 end to end: within the 5000 real-time budget" in lines
+
+
+def test_format_case_trace_shows_case_cost_over_budget():
+    lines = tracing.format_case_trace(EXPENSIVE_SLOW_CASE).splitlines()
+
+    assert "  cost_usd 0.5500 per case: over the 0.25 budget" in lines
+
+
+def test_format_case_trace_shows_case_latency_over_real_time_budget():
+    lines = tracing.format_case_trace(EXPENSIVE_SLOW_CASE).splitlines()
+
+    assert "  latency_ms 8000 end to end: over the 5000 real-time budget" in lines
+
+
+def test_format_case_trace_unpriced_model_makes_case_total_cost_unknown():
+    lines = tracing.format_case_trace(UNPRICED_CASE).splitlines()
+
+    assert _summary_row(lines, "total")[-1] == "unknown"
+
+
+def test_format_case_trace_unpriced_model_says_why_case_cost_is_unknown():
+    lines = tracing.format_case_trace(UNPRICED_CASE).splitlines()
+
+    assert "  cost_usd unknown per case: no price for some-other-model" in lines
 
 
 def test_format_case_trace_failed_step_shows_error_in_status(failed_lines):
@@ -460,7 +551,7 @@ def test_terminal_exporter_prints_case_when_its_root_span_ends():
     exporter = tracing.TerminalTraceExporter(stream)
 
     exporter.export([FAILED_CALL, FIRST_ANSWER, SECOND_ANSWER, INTAKE_STEP])
-    exporter.export([ENRICHMENT_STEP])
+    exporter.export([ENRICHMENT_CALL, ENRICHMENT_STEP])
     exporter.export([CASE])
 
     assert stream.getvalue() == tracing.format_case_trace(CASE_SPANS)
