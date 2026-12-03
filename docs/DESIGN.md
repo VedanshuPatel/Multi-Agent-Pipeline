@@ -42,6 +42,7 @@ The article warns that shared state is "simpler to set up initially but riskier"
 |---|---|---|---|
 | An agent reads or writes something it shouldn't | Risk scoring overwrites the intake section | **Single writer:** a node returns only its own key (or `escalation` on failure). An agent receives only its declared reads | Ownership test, parametrized over every node |
 | Stale data | Recommendation runs before risk scoring has written its section | Graph edges fix the order. Checkpoint snapshots show each section is written before anything reads it | Snapshot test |
+| Lost write | A node writes a section the state doesn't declare, and LangGraph silently drops it (confirmed by a probe) | `run_case` rejects a step list that writes an undeclared section, before anything runs | Undeclared-section test |
 | Context bleed (Use Case 5) | A second applicant starts with the first applicant's sections | Fresh state per run; a fresh checkpointer per run; a unique thread ID `<case_id>:<run_id>`, so a re-run never resumes old state | Back-to-back and same-case-twice tests |
 | Unbounded growth | Checkpoints pile up | The checkpointer is discarded with its run. Spans leave the process as they finish, and nothing accumulates locally | Pipeline tests |
 
@@ -210,3 +211,4 @@ Durable or multi-day case storage, human-in-the-loop resume, queues and webhooks
 | 2026-12-02 | Added repositories (enrichment now takes `records`), `config.py`, `bootstrap.py` and `errors.py` | Data sources, providers and settings can change without touching agents |
 | 2026-12-02 | Replaced the JSONL trace files with OpenTelemetry spans (terminal printer; Phoenix optional) | A standard, vendor-neutral format; no local files; LangSmith rejected because it needs an account and a key |
 | 2026-12-03 | Observability detailed while building it: a case span as each trace's root; step blocks with the article's fields plus the full input and output; the fallback as a step event. Added what happens when the process dies mid-case | Every case reads as one trace, and the terminal printout alone is complete evidence |
+| 2026-12-03 | Added the "lost write" risk to section 4 | Found while adding risk scoring: LangGraph drops writes to undeclared sections without an error |
