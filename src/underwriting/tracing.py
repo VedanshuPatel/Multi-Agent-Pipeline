@@ -16,6 +16,7 @@ Spans go to the global tracer provider, which ``bootstrap.build_tracer_provider`
 import json
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TextIO
 
@@ -29,7 +30,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.trace import Span, StatusCode
 
-from underwriting import prompts
+from underwriting import cost, prompts
 
 if TYPE_CHECKING:
     from underwriting.llm import LLMResponse
@@ -135,7 +136,31 @@ _TOKEN_FIELDS = {
     "cached_input_tokens": SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ,
     "output_tokens": SpanAttributes.LLM_TOKEN_COUNT_COMPLETION,
 }
-_SUMMARY_COLUMNS = ["step", "agent", "status", "attempts", "duration_ms", *_TOKEN_FIELDS, "model"]
+_SUMMARY_COLUMNS = [
+    "step",
+    "agent",
+    "status",
+    "attempts",
+    "duration_ms",
+    *_TOKEN_FIELDS,
+    "cost_usd",
+    "model",
+]
+
+
+@dataclass(frozen=True)
+class _Usage:
+    """What LLM calls used, for a step or a whole case: the models that answered, the tokens
+    and the cost. A model without a price makes the cost unknown rather than understated."""
+
+    model: str
+    tokens: dict[str, int]
+    cost_usd: float
+    unpriced: tuple[str, ...]
+
+    @property
+    def cost_text(self) -> str:
+        return "unknown" if self.unpriced else f"{self.cost_usd:.4f}"
 
 
 class TerminalTraceExporter(SpanExporter):
@@ -159,17 +184,19 @@ class TerminalTraceExporter(SpanExporter):
 
 
 def format_case_trace(spans: Sequence[ReadableSpan]) -> str:
-    """One case's trace as text: a header line, one block per step, then a summary table.
+    """One case's trace as text: a header line, one block per step, a summary table, then the
+    case's cost and latency against their budgets.
 
-    A step block shows step, agent, status, attempts, timestamp, duration_ms, the model and the
-    tokens summed over every LLM call of the step, then the full input and output as JSON, then
-    the step's events (e.g. a fallback).
+    A step block shows step, agent, status, attempts, timestamp, duration_ms, the model, and the
+    tokens and cost summed over every LLM call of the step, then the full input and output as
+    JSON, then the step's events (e.g. a failed attempt or a fallback).
     """
     root = next(span for span in spans if span.parent is None)
     steps = [
         (step, _usage(_children(spans, step, OpenInferenceSpanKindValues.LLM)))
         for step in _children(spans, root, OpenInferenceSpanKindValues.AGENT)
     ]
+    case_usage = _combined([usage for _, usage in steps])
     lines = [
         f"case {root.attributes.get(CASE_ID, '-')}  run {root.attributes.get(RUN_ID, '-')}  "
         f"trace_id {root.context.trace_id:032x}  status {_status(root)}  "
@@ -177,17 +204,19 @@ def format_case_trace(spans: Sequence[ReadableSpan]) -> str:
     ]
     for number, (step, usage) in enumerate(steps, start=1):
         lines += ["", *_step_block(number, step, usage)]
-    lines += ["", "summary", *_summary_table(root, steps)]
+    lines += ["", "summary", *_summary_table(root, steps, case_usage)]
+    lines += ["", "cost and latency", *_budget_lines(root, case_usage)]
     return "\n".join(lines) + "\n\n"
 
 
-def _step_block(number: int, step: ReadableSpan, usage: dict[str, str | int]) -> list[str]:
+def _step_block(number: int, step: ReadableSpan, usage: _Usage) -> list[str]:
     attributes = step.attributes
+    tokens = "  ".join(f"{field} {count}" for field, count in usage.tokens.items())
     lines = [
         f"step {number}  agent {attributes.get(SpanAttributes.AGENT_NAME)}  "
         f"status {_status(step)}  attempts {attributes.get(ATTEMPTS)}  "
         f"timestamp {_timestamp(step.start_time)}  duration_ms {_duration_ms(step)}",
-        "  " + "  ".join(f"{field} {value}" for field, value in usage.items()),
+        f"  model {usage.model}  {tokens}  cost_usd {usage.cost_text}",
         *_json_block("input", attributes.get(SpanAttributes.INPUT_VALUE)),
         *_json_block("output", attributes.get(SpanAttributes.OUTPUT_VALUE)),
     ]
@@ -202,7 +231,7 @@ def _step_block(number: int, step: ReadableSpan, usage: dict[str, str | int]) ->
 
 
 def _summary_table(
-    root: ReadableSpan, steps: list[tuple[ReadableSpan, dict[str, str | int]]]
+    root: ReadableSpan, steps: list[tuple[ReadableSpan, _Usage]], case_usage: _Usage
 ) -> list[str]:
     rows = [_SUMMARY_COLUMNS]
     for number, (step, usage) in enumerate(steps, start=1):
@@ -213,25 +242,82 @@ def _summary_table(
                 step.status.status_code.name,
                 str(step.attributes.get(ATTEMPTS)),
                 str(_duration_ms(step)),
-                *(str(usage[field]) for field in _TOKEN_FIELDS),
-                str(usage["model"]),
+                *(str(count) for count in usage.tokens.values()),
+                usage.cost_text,
+                usage.model,
             ]
         )
     # The case's duration, not the sum of its steps: it includes the time between them.
-    totals = [str(sum(int(usage[field]) for _, usage in steps)) for field in _TOKEN_FIELDS]
-    rows.append(["total", "", "", "", str(_duration_ms(root)), *totals, ""])
+    totals = [str(count) for count in case_usage.tokens.values()]
+    rows.append(["total", "", "", "", str(_duration_ms(root)), *totals, case_usage.cost_text, ""])
     return _table(rows)
 
 
-def _usage(calls: list[ReadableSpan]) -> dict[str, str | int]:
-    """The models that answered and the tokens summed over their calls. A failed call reports
-    no tokens and answered nothing, so it counts toward neither."""
+def _budget_lines(root: ReadableSpan, case_usage: _Usage) -> list[str]:
+    """The case's cost and end-to-end latency, each against its budget (DESIGN.md section 13)."""
+    if case_usage.unpriced:
+        cost_line = f"  cost_usd unknown per case: no price for {', '.join(case_usage.unpriced)}"
+    else:
+        verdict = cost.against_budget(case_usage.cost_usd, cost.COST_BUDGET_USD)
+        cost_line = (
+            f"  cost_usd {case_usage.cost_text} per case: "
+            f"{verdict} the {cost.COST_BUDGET_USD:g} budget"
+        )
+    latency_ms = _duration_ms(root)
+    verdict = cost.against_budget(latency_ms, cost.REAL_TIME_BUDGET_MS)
+    latency_line = (
+        f"  latency_ms {latency_ms} end to end: "
+        f"{verdict} the {cost.REAL_TIME_BUDGET_MS} real-time budget"
+    )
+    return [cost_line, latency_line]
+
+
+def _usage(calls: list[ReadableSpan]) -> _Usage:
+    """Tokens and cost summed over the calls that answered. A failed call reports no tokens
+    and answered nothing, so it counts toward neither."""
     answered = [call for call in calls if SpanAttributes.LLM_TOKEN_COUNT_PROMPT in call.attributes]
     models = dict.fromkeys(str(call.attributes[SpanAttributes.LLM_MODEL_NAME]) for call in answered)
-    usage: dict[str, str | int] = {"model": ", ".join(models) or "-"}
-    for field, attribute in _TOKEN_FIELDS.items():
-        usage[field] = sum(int(call.attributes.get(attribute, 0)) for call in answered)
-    return usage
+    tokens = {
+        field: sum(int(call.attributes.get(attribute, 0)) for call in answered)
+        for field, attribute in _TOKEN_FIELDS.items()
+    }
+    costs = {call.context.span_id: _call_cost(call) for call in answered}
+    unpriced = dict.fromkeys(
+        str(call.attributes[SpanAttributes.LLM_MODEL_NAME])
+        for call in answered
+        if costs[call.context.span_id] is None
+    )
+    return _Usage(
+        model=", ".join(models) or "-",
+        tokens=tokens,
+        cost_usd=sum(usd for usd in costs.values() if usd is not None),
+        unpriced=tuple(unpriced),
+    )
+
+
+def _call_cost(call: ReadableSpan) -> float | None:
+    attributes = call.attributes
+    return cost.call_cost_usd(
+        str(attributes[SpanAttributes.LLM_MODEL_NAME]),
+        input_tokens=int(attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT, 0)),
+        cached_input_tokens=int(
+            attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_READ, 0)
+        ),
+        cache_write_input_tokens=int(
+            attributes.get(SpanAttributes.LLM_TOKEN_COUNT_PROMPT_DETAILS_CACHE_WRITE, 0)
+        ),
+        output_tokens=int(attributes.get(SpanAttributes.LLM_TOKEN_COUNT_COMPLETION, 0)),
+    )
+
+
+def _combined(usages: list[_Usage]) -> _Usage:
+    """Several steps' usage as one, for the case."""
+    return _Usage(
+        model="",
+        tokens={field: sum(usage.tokens[field] for usage in usages) for field in _TOKEN_FIELDS},
+        cost_usd=sum(usage.cost_usd for usage in usages),
+        unpriced=tuple(dict.fromkeys(model for usage in usages for model in usage.unpriced)),
+    )
 
 
 def _children(

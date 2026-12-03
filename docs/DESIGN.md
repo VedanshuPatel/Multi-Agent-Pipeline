@@ -175,9 +175,10 @@ Hand-made OpenTelemetry spans (`tracing.py`), using OpenInference attribute name
   - **Our terminal printout (default):** each case prints the moment it finishes:
     1. a header line: case, run, trace ID, status, end-to-end duration
     2. one block per step, using the observability article's field names: `step`, `agent`, `status`, `attempts`, `timestamp`, `duration_ms`, `model`, and `input_tokens` / `cached_input_tokens` / `output_tokens` summed over every LLM call of the step; then the full input and output as JSON; then the step's events
-    3. a summary table, one row per step, plus a total row with the case's end-to-end duration and summed tokens
+    3. a summary table, one row per step, plus a total row with the case's end-to-end duration and summed tokens and cost
+    4. the case's cost and end-to-end latency, each against its budget (section 13)
 
-    Part 4 adds the case's cost.
+    Cost is computed per LLM call from its reported tokens and the model's price (`cost.py`). A model without a price makes the cost "unknown" rather than understated. A call that failed reports no tokens, so it adds no cost, even though a timed-out request may still have been billed.
   - **Arize Phoenix (optional):** runs locally with no account or key, enabled by setting `PHOENIX_COLLECTOR_ENDPOINT`. Spans are sent in the background, so a slow or absent Phoenix never slows a case.
   - Because the spans are standard OpenTelemetry, a production backend (e.g. Grafana, Datadog, Azure Monitor) is just another exporter.
 - **Privacy:** traces contain fictional applicants only; a production system would redact personal data before export.
@@ -187,18 +188,18 @@ Hand-made OpenTelemetry spans (`tracing.py`), using OpenInference attribute name
 Set before building, as the observability article advises. These are **estimates**; Part 4 replaces them with measured numbers.
 
 **Prices:**
-- **GPT-6 Astra, Global Standard, short context:** $10 per 1M input tokens and $50 per 1M output tokens (cached input $1, cache writes $12.50). Source: Microsoft's announcement *"GPT-6 Astra, Sol and Luna for production agents in Microsoft Foundry"*, checked 2026-12-02. The deployment type is still to be confirmed; US Data Zone pricing is 10% higher.
+- **GPT-6 Astra, US Data Zone Standard, short context** (the deployment's type, confirmed 2026-12-03): $11 per 1M input tokens and $55 per 1M output tokens (cached input $1.10, cache writes $13.75), 10% above Global Standard. Source: Microsoft's announcement *"GPT-6 Astra: Frontier intelligence for work, now available in Microsoft Foundry"*, checked 2026-12-03. These prices are in `cost.py`.
 - **The OVHcloud anonymous fallback** costs nothing.
 
 | Agent | Est. input tokens | Est. output tokens (incl. reasoning) | Est. cost | Est. latency |
 |---|---:|---:|---:|---:|
-| intake | 700 | 750 | $0.045 | 3–8 s |
-| enrichment | 1,150 | 700 | $0.047 | 3–8 s |
-| risk scoring | 1,400 | 950 | $0.062 | 3–8 s |
-| recommendation | 1,650 | 800 | $0.057 | 3–8 s |
-| **Per case** | **4,900** | **3,200** | **≈ $0.21** | **12–32 s** |
+| intake | 700 | 750 | $0.049 | 3–8 s |
+| enrichment | 1,150 | 700 | $0.051 | 3–8 s |
+| risk scoring | 1,400 | 950 | $0.068 | 3–8 s |
+| recommendation | 1,650 | 800 | $0.062 | 3–8 s |
+| **Per case** | **4,900** | **3,200** | **≈ $0.23** | **12–32 s** |
 
-Reasoning tokens are billed as output, so output dominates the cost. At 10,000 applications a month (the article's example volume), that's about **$2,100 per month**. Reasoning effort is configurable, and Part 4 can show how it moves this.
+Reasoning tokens are billed as output, so output dominates the cost. At 10,000 applications a month (the article's example volume), that's about **$2,300 per month**. Reasoning effort is configurable, and Part 4 can show how it moves this.
 
 **Budgets the measured numbers will be judged against:**
 - **Real-time** (a customer waiting in an online quote flow): **at most 5 s end-to-end per case.** The estimate of 12–32 s for four sequential reasoning calls already suggests this budget will be missed. The parallelization the article suggests doesn't help here, because each agent needs the previous agent's output.
@@ -224,3 +225,4 @@ Durable or multi-day case storage, human-in-the-loop resume, queues and webhooks
 | 2026-12-03 | Observability detailed while building it: a case span as each trace's root; step blocks with the article's fields plus the full input and output; the fallback as a step event. Added what happens when the process dies mid-case | Every case reads as one trace, and the terminal printout alone is complete evidence |
 | 2026-12-03 | Added the "lost write" risk to section 4 | Found while adding risk scoring: LangGraph drops writes to undeclared sections without an error |
 | 2026-12-03 | Failure handling detailed while building it: fresh inputs on every attempt, any error (bugs included) escalates, each attempt and the escalation visible in the trace, and the `demo-failure` modes | SCOPE Part 5; retries are shown, not just counted |
+| 2026-12-03 | Prices set to US Data Zone Standard (the deployment's confirmed type) and the estimates recomputed (≈ $0.23 per case); the printout now shows each case's cost and latency against the budgets | Part 4 needs the deployment's actual prices |
