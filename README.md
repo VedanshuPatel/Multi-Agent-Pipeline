@@ -2,7 +2,7 @@
 
 A four-agent pipeline that underwrites personal auto insurance applications: intake → enrichment → risk scoring → recommendation (approve, deny, or refer to a human underwriter). Each agent makes one LLM call: Azure AI Foundry GPT-6 Astra by default, with a keyless OVHcloud model as the fallback.
 
-The design (state and memory, LLM layer, guardrails, observability) is in [docs/DESIGN.md](docs/DESIGN.md).
+The design (state and memory, LLM layer, guardrails, observability) is in [docs/DESIGN.md](docs/DESIGN.md). The measured cost and latency, and whether the pipeline suits real-time or batch use, are in [docs/COST_LATENCY.md](docs/COST_LATENCY.md).
 
 ## Setup
 

@@ -185,7 +185,7 @@ Hand-made OpenTelemetry spans (`tracing.py`), using OpenInference attribute name
 
 ## 13. Pre-build cost and latency budget
 
-Set before building, as the observability article advises. These are **estimates**; Part 4 replaces them with measured numbers.
+Set before building, as the observability article advises. These are **estimates**; the measured numbers and the real-time vs batch verdict are in [COST_LATENCY.md](COST_LATENCY.md).
 
 **Prices:**
 - **GPT-6 Astra, US Data Zone Standard, short context** (the deployment's type, confirmed 2026-12-03): $11 per 1M input tokens and $55 per 1M output tokens (cached input $1.10, cache writes $13.75), 10% above Global Standard. Source: Microsoft's announcement *"GPT-6 Astra: Frontier intelligence for work, now available in Microsoft Foundry"*, checked 2026-12-03. These prices are in `cost.py`.
