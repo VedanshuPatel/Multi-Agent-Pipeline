@@ -29,6 +29,16 @@ python -m underwriting run
 
 Underwrites the three mock applications in `data/applications.json`, which are designed to be approved, denied and referred, one case at a time. As each case finishes, its trace prints (see Tracing), followed by a result line: the decision, the risk score, whether a human must review it, and the rules behind the decision. It needs the Azure values in `.env` and makes four LLM calls per case.
 
+## Failure simulation
+
+```bash
+python -m underwriting demo-failure --mode recover     # the first attempt fails; the retry succeeds
+python -m underwriting demo-failure --mode fallback    # Azure fails; the OVHcloud fallback answers
+python -m underwriting demo-failure --mode exhaust     # every attempt fails; the case is referred to a human
+```
+
+Each mode injects timeouts into the risk scoring agent's LLM and underwrites one case: APP-1001 by default, or another with `--case APP-1002`. The trace lists each failed attempt with the wait before the next one, and, when retries run out, an escalation step that refers the case to a human underwriter. The process never crashes and exits with status 0.
+
 ## Tracing
 
 Every case is traced with OpenTelemetry: one span for the case, one per agent step, and one per LLM call. When a case finishes, its trace prints to the terminal: one block per step (agent, status, attempts, timestamp, duration, model, tokens, and the full input and output), then a summary table. No trace files are written.

@@ -115,11 +115,22 @@ Following the integration article (Use Case 5):
   - 3 attempts, with exponential backoff of 1 s and then 2 s; each attempt tries Azure, then OVHcloud.
   - Each request times out after 60 s.
   - The SDKs' own retries are turned off, so every attempt appears in the trace.
-- **Not retried:** anything else (e.g. an authentication error on both providers) escalates immediately.
+- **Not retried:** anything else (e.g. an authentication error on both providers, an invalid application, or a bug) escalates immediately.
+- **Each attempt starts clean:** the agent gets fresh copies of its inputs on every attempt, so a failed attempt can't leave changes behind.
 - **Escalation:**
   - The failing node writes `escalation`, and the graph skips every later agent.
-  - An escalate node then writes `recommendation = {decision: "refer", needs_human_review: true, decided_by: "escalation"}`.
+  - An escalate node then writes `recommendation = {decision: "refer", needs_human_review: true, decided_by: "escalation"}`, with the failure recorded in `rules_triggered` and the rationale.
   - A case with a failed step can therefore never be approved or denied, and the pipeline never crashes.
+- **In the trace:**
+  - each failed attempt is an event on the step's span: the attempt number, the error, and the wait before the next attempt (or "giving up")
+  - the escalation is its own step, whose event gives the reason
+- **Simulated failure (SCOPE Part 5):** `python -m underwriting demo-failure --mode <mode> [--case APP-1001]` injects timeouts into the risk scoring agent's LLM for one case (by default APP-1001, which is normally approved):
+
+  | Mode | Fault | Outcome |
+  |---|---|---|
+  | `recover` | The first attempt times out for Azure and OVHcloud together | The retry succeeds: normal decision, 2 attempts |
+  | `fallback` | Azure times out on every call | OVHcloud answers within the attempt; the step shows a `fallback` event |
+  | `exhaust` | Every attempt times out | 3 attempts, then escalation: `refer` with `needs_human_review` |
 
 ## 10. Memory layers
 
@@ -212,3 +223,4 @@ Durable or multi-day case storage, human-in-the-loop resume, queues and webhooks
 | 2026-12-02 | Replaced the JSONL trace files with OpenTelemetry spans (terminal printer; Phoenix optional) | A standard, vendor-neutral format; no local files; LangSmith rejected because it needs an account and a key |
 | 2026-12-03 | Observability detailed while building it: a case span as each trace's root; step blocks with the article's fields plus the full input and output; the fallback as a step event. Added what happens when the process dies mid-case | Every case reads as one trace, and the terminal printout alone is complete evidence |
 | 2026-12-03 | Added the "lost write" risk to section 4 | Found while adding risk scoring: LangGraph drops writes to undeclared sections without an error |
+| 2026-12-03 | Failure handling detailed while building it: fresh inputs on every attempt, any error (bugs included) escalates, each attempt and the escalation visible in the trace, and the `demo-failure` modes | SCOPE Part 5; retries are shown, not just counted |
