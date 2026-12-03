@@ -83,7 +83,6 @@ AGENT_ATTRIBUTES = [
     pytest.param(KIND, "AGENT", id="kind"),
     pytest.param(SpanAttributes.AGENT_NAME, "intake_agent", id="agent-name"),
     pytest.param(tracing.CASE_ID, "APP-T01", id="case-id"),
-    pytest.param(tracing.ATTEMPTS, 1, id="attempts"),
     pytest.param(SpanAttributes.INPUT_MIME_TYPE, "application/json", id="input-mime-type"),
 ]
 
@@ -180,6 +179,14 @@ RESPONSE_ATTRIBUTES = [
 @pytest.mark.parametrize(("attribute", "expected"), RESPONSE_ATTRIBUTES)
 def test_record_llm_response_records_attribute(spans, attribute, expected):
     assert _llm_call(spans, response=RESPONSE).attributes[attribute] == expected
+
+
+# ---------- record_attempts ----------
+def test_record_attempts_sets_attempts_on_current_span(spans):
+    with tracing.agent_span("intake_agent", "APP-T01", INPUTS):
+        tracing.record_attempts(2)
+
+    assert _only(spans).attributes[tracing.ATTEMPTS] == 2
 
 
 # ---------- add_event ----------
