@@ -29,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from underwriting import tracing
 from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
+from underwriting.agents.recommendation import recommendation_agent
 from underwriting.agents.risk_scoring import risk_scoring_agent
 from underwriting.llm import LLM
 from underwriting.repositories import DriverRecordRepository
@@ -42,6 +43,7 @@ class CaseState(TypedDict, total=False):
     intake: dict
     enrichment: dict
     risk: dict
+    recommendation: dict
 
 
 INITIAL_SECTIONS = ("case_id", "application")  # written by run_case
@@ -88,6 +90,14 @@ def node_specs(llm: LLM, records: DriverRecordRepository) -> list[NodeSpec]:
             reads=("intake", "enrichment"),
             writes="risk",
             run=lambda intake, enrichment: risk_scoring_agent(intake, enrichment, llm),
+        ),
+        NodeSpec(
+            "recommendation_agent",
+            reads=("intake", "enrichment", "risk"),
+            writes="recommendation",
+            run=lambda intake, enrichment, risk: recommendation_agent(
+                intake, enrichment, risk, llm
+            ),
         ),
     ]
 
