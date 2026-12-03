@@ -7,8 +7,9 @@ State-sharing mechanism (DESIGN.md sections 2-5):
 - **Single writer.** Each step is declared once in a ``NodeSpec``: the sections it reads and
   the one section it writes. The node wrapper passes the agent copies of only its reads, and
   stores its result under only its own section, so no agent can change another's data.
-- **No stale reads.** Steps run in a fixed order, and ``run_case`` refuses a step list in which
-  a step reads a section that no earlier step has written.
+- **No stale reads, no lost writes.** Steps run in a fixed order, and ``run_case`` refuses a step
+  list in which a step reads a section that no earlier step has written, or writes a section
+  ``CaseState`` doesn't declare (LangGraph would drop that write without an error).
 - **No context bleed.** Every run gets a fresh graph, a fresh in-memory checkpointer and a unique
   thread ID ``<case_id>:<run_id>``, so nothing from another case or an earlier run carries over.
   The checkpointer snapshots the record after each step; ``run_case`` returns those snapshots
@@ -28,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from underwriting import tracing
 from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
+from underwriting.agents.risk_scoring import risk_scoring_agent
 from underwriting.llm import LLM
 from underwriting.repositories import DriverRecordRepository
 
@@ -39,6 +41,7 @@ class CaseState(TypedDict, total=False):
     application: dict
     intake: dict
     enrichment: dict
+    risk: dict
 
 
 INITIAL_SECTIONS = ("case_id", "application")  # written by run_case
@@ -80,6 +83,12 @@ def node_specs(llm: LLM, records: DriverRecordRepository) -> list[NodeSpec]:
             writes="enrichment",
             run=lambda intake: enrichment_agent(intake, records, llm),
         ),
+        NodeSpec(
+            "risk_scoring_agent",
+            reads=("intake", "enrichment"),
+            writes="risk",
+            run=lambda intake, enrichment: risk_scoring_agent(intake, enrichment, llm),
+        ),
     ]
 
 
@@ -102,12 +111,17 @@ def run_case(application: dict, specs: Sequence[NodeSpec], *, run_id: str) -> Ca
 
 
 def _check_order(specs: Sequence[NodeSpec]) -> None:
-    """Every section has one writer, and no step reads a section before a step writes it."""
+    """Every section has one writer, and no step reads a section before a step writes it.
+
+    Steps may only write sections ``CaseState`` declares: LangGraph silently drops any other.
+    """
     written = set(INITIAL_SECTIONS)
     for spec in specs:
         unwritten = [section for section in spec.reads if section not in written]
         if unwritten:
             raise ValueError(f"{spec.name} reads {', '.join(unwritten)} before any step writes it")
+        if spec.writes not in CaseState.__annotations__:
+            raise ValueError(f"{spec.name} writes {spec.writes}, which CaseState does not declare")
         if spec.writes in written:
             raise ValueError(f"{spec.name} writes {spec.writes}, which already has a writer")
         written.add(spec.writes)

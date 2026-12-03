@@ -7,7 +7,7 @@ from openinference.semconv.trace import SpanAttributes
 from opentelemetry.trace import StatusCode
 
 from underwriting import tracing
-from underwriting.models import EnrichmentAssessment, IntakeExtraction
+from underwriting.models import EnrichmentAssessment, IntakeExtraction, RiskAssessment
 from underwriting.pipeline import NodeSpec, node_specs, run_case
 
 APPLICATION = {
@@ -45,6 +45,9 @@ EXTRACTION = IntakeExtraction(
     disclosed_claims=[],
 )
 ASSESSMENT = EnrichmentAssessment(undisclosed_items=[], summary="Clean record.")
+RISK = RiskAssessment(
+    risk_score=22, risk_factors=["20 years licensed, clean record"], rationale="Low risk."
+)
 
 
 # Simple stand-in steps: each output depends only on what the step read, so a value
@@ -57,10 +60,16 @@ def _echo_enrichment(intake):
     return {"checked": intake["name"]}
 
 
+def _echo_risk(intake, enrichment):
+    return {"scored": intake["name"], "after": enrichment["checked"]}
+
+
 ECHO_SPECS = [
     NodeSpec("intake_agent", reads=("application",), writes="intake", run=_echo_intake),
     NodeSpec("enrichment_agent", reads=("intake",), writes="enrichment", run=_echo_enrichment),
+    NodeSpec("risk_scoring_agent", reads=("intake", "enrichment"), writes="risk", run=_echo_risk),
 ]
+STEP_NAMES = ["intake_agent", "enrichment_agent", "risk_scoring_agent"]
 
 
 # A misbehaving step that edits the section it was given.
@@ -104,8 +113,13 @@ def records(fake_driver_records):
 
 
 @pytest.fixture
-def specs(fake_llm, records):
-    return node_specs(fake_llm(EXTRACTION, ASSESSMENT), records)
+def llm(fake_llm):
+    return fake_llm(EXTRACTION, ASSESSMENT, RISK)
+
+
+@pytest.fixture
+def specs(llm, records):
+    return node_specs(llm, records)
 
 
 # ---------- node_specs: what each agent reads and writes ----------
@@ -115,6 +129,7 @@ def test_node_specs_declare_reads_and_writes_in_pipeline_order(specs):
     assert table == [
         ("intake_agent", ("application",), "intake"),
         ("enrichment_agent", ("intake",), "enrichment"),
+        ("risk_scoring_agent", ("intake", "enrichment"), "risk"),
     ]
 
 
@@ -135,8 +150,21 @@ def test_run_case_final_state_holds_enrichment_from_driver_records(specs):
     assert state["enrichment"]["license_status"] == RECORD["license_status"]
 
 
+def test_run_case_risk_scoring_receives_what_intake_and_enrichment_wrote(specs, llm):
+    state = run_case(APPLICATION, specs, run_id="run-1").state
+
+    sent = json.loads(llm.calls[-1]["prompt"])
+
+    assert sent == {"intake": state["intake"], "enrichment": state["enrichment"]}
+
+
+def test_run_case_final_state_holds_risk_level_from_score(specs):
+    # A score of 22 is in the low band (below 35), assigned by code, not the LLM.
+    assert run_case(APPLICATION, specs, run_id="run-1").state["risk"]["risk_level"] == "low"
+
+
 # ---------- run_case: single writer ----------
-@pytest.mark.parametrize("step", [1, 2], ids=["intake_agent", "enrichment_agent"])
+@pytest.mark.parametrize("step", [1, 2, 3], ids=STEP_NAMES)
 def test_run_case_step_adds_only_its_own_section(specs, step):
     snapshots = run_case(APPLICATION, specs, run_id="run-1").snapshots
 
@@ -145,7 +173,7 @@ def test_run_case_step_adds_only_its_own_section(specs, step):
     assert added == {specs[step - 1].writes}
 
 
-@pytest.mark.parametrize("step", [1, 2], ids=["intake_agent", "enrichment_agent"])
+@pytest.mark.parametrize("step", [1, 2, 3], ids=STEP_NAMES)
 def test_run_case_step_leaves_earlier_sections_unchanged(specs, step):
     snapshots = run_case(APPLICATION, specs, run_id="run-1").snapshots
     before, after = snapshots[step - 1], snapshots[step]
@@ -177,7 +205,7 @@ def test_run_case_snapshots_add_one_section_per_step_in_order():
 
     added = [set(after) - set(before) for before, after in pairwise(snapshots)]
 
-    assert added == [{"intake"}, {"enrichment"}]
+    assert added == [{"intake"}, {"enrichment"}, {"risk"}]
 
 
 def test_run_case_step_reading_unwritten_section_raises_value_error():
@@ -185,6 +213,21 @@ def test_run_case_step_reading_unwritten_section_raises_value_error():
 
     with pytest.raises(ValueError, match="intake"):
         _run(specs=misordered)
+
+
+def test_run_case_step_reading_one_unwritten_section_names_only_that_section():
+    skipped_enrichment = [ECHO_SPECS[0], ECHO_SPECS[2]]
+
+    with pytest.raises(ValueError, match="reads enrichment before"):
+        _run(specs=skipped_enrichment)
+
+
+def test_run_case_step_writing_undeclared_section_raises_value_error():
+    # LangGraph silently drops a write to a key CaseState doesn't declare.
+    undeclared = [NodeSpec("notes_agent", reads=("application",), writes="notes", run=_echo_intake)]
+
+    with pytest.raises(ValueError, match="notes"):
+        _run(specs=undeclared)
 
 
 def test_run_case_two_steps_writing_one_section_raises_value_error():
@@ -232,7 +275,7 @@ def test_run_case_case_span_records_run_id(spans):
 def test_run_case_traces_one_agent_span_per_step_in_order(spans):
     _run()
 
-    assert [span.name for span in _agent_spans(spans)] == ["intake_agent", "enrichment_agent"]
+    assert [span.name for span in _agent_spans(spans)] == STEP_NAMES
 
 
 def test_run_case_agent_spans_are_children_of_case_span(spans):
@@ -252,6 +295,11 @@ def test_run_case_agent_spans_record_case_id(spans):
 STEP_INPUTS = [
     pytest.param(0, {"application": APPLICATION}, id="intake_agent"),
     pytest.param(1, {"intake": {"name": "Test Driver"}}, id="enrichment_agent"),
+    pytest.param(
+        2,
+        {"intake": {"name": "Test Driver"}, "enrichment": {"checked": "Test Driver"}},
+        id="risk_scoring_agent",
+    ),
 ]
 
 
@@ -267,6 +315,9 @@ def test_run_case_agent_span_input_is_exactly_the_sections_read(spans, step, exp
 STEP_OUTPUTS = [
     pytest.param(0, {"intake": {"name": "Test Driver"}}, id="intake_agent"),
     pytest.param(1, {"enrichment": {"checked": "Test Driver"}}, id="enrichment_agent"),
+    pytest.param(
+        2, {"risk": {"scored": "Test Driver", "after": "Test Driver"}}, id="risk_scoring_agent"
+    ),
 ]
 
 
@@ -292,7 +343,7 @@ def test_run_case_trace_prints_a_block_per_step(spans):
     printout = tracing.format_case_trace(spans())
 
     agents = [line.split()[3] for line in printout.splitlines() if line.startswith("step ")]
-    assert agents == ["intake_agent", "enrichment_agent"]
+    assert agents == STEP_NAMES
 
 
 # ---------- real LLM (slow, live) ----------
@@ -304,3 +355,16 @@ def test_real_run_case_intake_hands_license_to_enrichment(real_llm, driver_recor
     state = run_case(applications["APP-1003"], specs, run_id="live").state
 
     assert state["enrichment"]["record_found"] is True
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_run_case_risk_factors_cite_dui_from_driving_record(
+    real_llm, driver_records, applications
+):
+    specs = node_specs(real_llm, driver_records)
+
+    state = run_case(applications["APP-1002"], specs, run_id="live").state
+
+    factors = " ".join(state["risk"]["risk_factors"]).lower()
+    assert "dui" in factors or "under the influence" in factors
