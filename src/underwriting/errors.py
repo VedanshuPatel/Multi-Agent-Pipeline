@@ -25,3 +25,22 @@ class InvalidLLMResponse(LLMError):
 
 
 RETRYABLE_ERRORS = (TransientLLMError, InvalidLLMResponse)
+
+
+class StepFailed(UnderwritingError):
+    """A pipeline step gave up: its retries ran out, or its error was not worth retrying.
+
+    Carries what the escalation record needs: how many attempts ran and each one's error.
+    """
+
+    def __init__(self, attempts: int, errors: list[str], retryable: bool) -> None:
+        self.attempts = attempts
+        self.errors = errors
+        self.reason = "retries exhausted" if retryable else "not retryable"
+        plural = "" if attempts == 1 else "s"
+        super().__init__(f"gave up after {attempts} attempt{plural}: {errors[-1]}")
+
+
+def describe(error: BaseException) -> str:
+    """An error as one line for traces and records, e.g. ``TransientLLMError: timed out``."""
+    return f"{type(error).__name__}: {error}"

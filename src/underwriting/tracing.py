@@ -7,7 +7,7 @@ What each run records (DESIGN.md section 12):
   section it wrote (output), its attempts and its status.
 - **LLM span** (kind LLM), one per model call, inside its step: the model, prompt version and
   generation parameters, and the token counts the API reported.
-- **Events** on an agent span, e.g. the fallback model answering.
+- **Events** on an agent span: each failed attempt, the fallback model answering, an escalation.
 
 Spans go to the global tracer provider, which ``bootstrap.build_tracer_provider`` configures
 (terminal printout, optional Phoenix). With none configured, spans are no-ops.
@@ -57,12 +57,7 @@ def case_span(case_id: str | None, run_id: str, application: dict) -> Generator[
 @contextmanager
 def agent_span(name: str, case_id: str | None, inputs: Mapping[str, object]) -> Generator[Span]:
     """One step: ``inputs`` are the sections it read, recorded before the agent can touch them."""
-    attributes = {
-        SpanAttributes.AGENT_NAME: name,
-        CASE_ID: case_id,
-        ATTEMPTS: 1,
-        **_input(inputs),
-    }
+    attributes = {SpanAttributes.AGENT_NAME: name, CASE_ID: case_id, **_input(inputs)}
     with _span(name, OpenInferenceSpanKindValues.AGENT, attributes) as span:
         yield span
 
@@ -101,6 +96,11 @@ def record_llm_response(span: Span, response: LLMResponse) -> None:
             SpanAttributes.LLM_TOKEN_COUNT_TOTAL: usage.input_tokens + usage.output_tokens,
         }
     )
+
+
+def record_attempts(attempts: int) -> None:
+    """How many attempts the current span (the running step) has made so far."""
+    trace.get_current_span().set_attribute(ATTEMPTS, attempts)
 
 
 def add_event(name: str, message: str) -> None:
