@@ -1,12 +1,16 @@
 import copy
 import json
+import sys
+from dataclasses import replace
 from itertools import pairwise
 
 import pytest
 from openinference.semconv.trace import SpanAttributes
 from opentelemetry.trace import StatusCode
 
-from underwriting import tracing
+from underwriting import faults, tracing
+from underwriting.errors import InvalidApplication, LLMError, TransientLLMError
+from underwriting.llm import FallbackLLM
 from underwriting.models import (
     EnrichmentAssessment,
     IntakeExtraction,
@@ -14,6 +18,7 @@ from underwriting.models import (
     RiskAssessment,
 )
 from underwriting.pipeline import NodeSpec, node_specs, run_case
+from underwriting.retry import RetryPolicy
 
 APPLICATION = {
     "case_id": "APP-T01",
@@ -109,8 +114,54 @@ FAILING_SPECS = [
 ]
 
 
-def _run(application=APPLICATION, specs=ECHO_SPECS, run_id="run-1"):
-    return run_case(application, specs, run_id=run_id)
+def _no_wait(seconds):
+    pass
+
+
+NO_WAIT = RetryPolicy(max_attempts=3, base_delay_s=1.0, sleep=_no_wait)
+
+
+class _FailsFirst:
+    """A stand-in agent whose first `failures` calls raise `error_type`; later calls run `run`."""
+
+    def __init__(self, run, failures, error_type=TransientLLMError):
+        self._run = run
+        self._failures = failures
+        self._error_type = error_type
+
+    def __call__(self, *sections):
+        if self._failures > 0:
+            self._failures -= 1
+            raise self._error_type("simulated failure")
+        return self._run(*sections)
+
+
+class _ChangesInputThenFailsOnce:
+    """A stand-in intake agent whose first attempt edits its input, then fails."""
+
+    def __init__(self):
+        self._failed = False
+
+    def __call__(self, application):
+        if not self._failed:
+            self._failed = True
+            application["applicant"]["full_name"] = "CHANGED"
+            raise TransientLLMError("simulated failure")
+        return _echo_intake(application)
+
+
+def _with_step(name, run):
+    """ECHO_SPECS with one step's agent replaced."""
+    return [replace(spec, run=run) if spec.name == name else spec for spec in ECHO_SPECS]
+
+
+def _failing_at(name, error_type=TransientLLMError):
+    """ECHO_SPECS with one step that fails on every attempt."""
+    return _with_step(name, _FailsFirst(None, failures=sys.maxsize, error_type=error_type))
+
+
+def _run(application=APPLICATION, specs=ECHO_SPECS, run_id="run-1", retry=NO_WAIT):
+    return run_case(application, specs, run_id=run_id, retry=retry)
 
 
 def _case_span(spans):
@@ -153,6 +204,21 @@ def test_node_specs_declare_reads_and_writes_in_pipeline_order(specs):
 
 def test_node_specs_have_one_writer_per_section(specs):
     assert len({spec.writes for spec in specs}) == len(specs)
+
+
+def test_node_specs_step_llms_give_one_step_its_own_llm(llm, records, fake_llm):
+    risk_llm = fake_llm(RISK)
+    specs = node_specs(llm, records, step_llms={"risk_scoring_agent": risk_llm})
+
+    run_case(APPLICATION, specs, run_id="run-1")
+
+    assert (len(llm.calls), len(risk_llm.calls)) == (3, 1)
+
+
+def test_node_specs_step_llms_for_unknown_step_raises_value_error(llm, records):
+    # A typo would otherwise leave the step on the default LLM without any warning.
+    with pytest.raises(ValueError, match="risk_agent"):
+        node_specs(llm, records, step_llms={"risk_agent": llm})
 
 
 # ---------- run_case: the handoff between real agents ----------
@@ -283,6 +349,135 @@ def test_run_case_two_steps_writing_one_section_raises_value_error():
         _run(specs=duplicate)
 
 
+# ---------- run_case: retry, then escalate ----------
+def test_run_case_step_failing_once_recovers_on_retry():
+    specs = _with_step("risk_scoring_agent", _FailsFirst(_echo_risk, failures=1))
+
+    state = _run(specs=specs).state
+
+    assert state["risk"] == {"scored": "Test Driver", "after": "Test Driver"}
+
+
+def test_run_case_recovered_step_records_two_attempts(spans):
+    _run(specs=_with_step("risk_scoring_agent", _FailsFirst(_echo_risk, failures=1)))
+
+    assert _agent_spans(spans)[2].attributes[tracing.ATTEMPTS] == 2
+
+
+def test_run_case_waits_between_attempts_as_the_policy_says():
+    delays = []
+    policy = RetryPolicy(max_attempts=3, base_delay_s=1.0, sleep=delays.append)
+
+    _run(specs=_failing_at("risk_scoring_agent"), retry=policy)
+
+    assert delays == [1.0, 2.0]
+
+
+def test_run_case_each_attempt_gets_fresh_copies_of_its_inputs():
+    # The first attempt edits its input and fails; the retry must see the original.
+    state = _run(specs=_with_step("intake_agent", _ChangesInputThenFailsOnce())).state
+
+    assert state["intake"] == {"name": "Test Driver"}
+
+
+def test_run_case_step_failing_every_attempt_refers_case_to_a_human():
+    recommendation = _run(specs=_failing_at("risk_scoring_agent")).state["recommendation"]
+
+    outcome = {key: recommendation[key] for key in ("decision", "needs_human_review", "decided_by")}
+
+    assert outcome == {"decision": "refer", "needs_human_review": True, "decided_by": "escalation"}
+
+
+def test_run_case_escalated_recommendation_names_the_rule_behind_it():
+    recommendation = _run(specs=_failing_at("risk_scoring_agent")).state["recommendation"]
+
+    assert recommendation["rules_triggered"] == [
+        "refer: risk_scoring_agent failed after 3 attempts"
+    ]
+
+
+def test_run_case_escalation_records_failed_step_reason_attempts_and_errors():
+    state = _run(specs=_failing_at("risk_scoring_agent")).state
+
+    assert state["escalation"] == {
+        "needs_human_review": True,
+        "failed_step": "risk_scoring_agent",
+        "reason": "retries exhausted",
+        "attempts": 3,
+        "errors": ["TransientLLMError: simulated failure"] * 3,
+    }
+
+
+def test_run_case_escalation_skips_every_later_step():
+    state = _run(specs=_failing_at("enrichment_agent")).state
+
+    assert set(state) == {"case_id", "application", "intake", "escalation", "recommendation"}
+
+
+def test_run_case_escalation_snapshots_add_escalation_then_recommendation():
+    snapshots = _run(specs=_failing_at("risk_scoring_agent")).snapshots
+
+    added = [set(after) - set(before) for before, after in pairwise(snapshots)]
+
+    assert added == [{"intake"}, {"enrichment"}, {"escalation"}, {"recommendation"}]
+
+
+@pytest.mark.parametrize("name", STEP_NAMES)
+def test_run_case_case_with_a_failed_step_is_never_approved_or_denied(name):
+    assert _run(specs=_failing_at(name)).state["recommendation"]["decision"] == "refer"
+
+
+ANY_ERROR = [
+    pytest.param(TransientLLMError, id="transient"),
+    pytest.param(LLMError, id="llm-error"),
+    pytest.param(InvalidApplication, id="invalid-application"),
+    pytest.param(KeyError, id="bug"),
+]
+
+
+@pytest.mark.parametrize("error_type", ANY_ERROR)
+def test_run_case_any_error_in_a_step_escalates_instead_of_crashing(error_type):
+    state = _run(specs=_failing_at("intake_agent", error_type)).state
+
+    assert state["recommendation"]["decided_by"] == "escalation"
+
+
+def test_run_case_non_retryable_error_escalates_after_one_attempt():
+    assert _run(specs=_failing_at("intake_agent", LLMError)).state["escalation"]["attempts"] == 1
+
+
+def test_run_case_failed_step_span_is_error_with_each_attempt_as_an_event(spans):
+    _run(specs=_failing_at("risk_scoring_agent"))
+
+    failed = _agent_spans(spans)[2]
+
+    assert (failed.status.status_code, [event.name for event in failed.events]) == (
+        StatusCode.ERROR,
+        ["attempt_failed", "attempt_failed", "attempt_failed", "exception"],
+    )
+
+
+def test_run_case_traces_escalation_as_its_own_step(spans):
+    _run(specs=_failing_at("risk_scoring_agent"))
+
+    assert [span.name for span in _agent_spans(spans)] == [
+        "intake_agent",
+        "enrichment_agent",
+        "risk_scoring_agent",
+        "escalation",
+    ]
+
+
+def test_run_case_escalation_step_event_gives_the_reason(spans):
+    _run(specs=_failing_at("risk_scoring_agent"))
+
+    (event,) = _agent_spans(spans)[-1].events
+
+    assert event.attributes[tracing.EVENT_MESSAGE] == (
+        "refer, needs_human_review = true (risk_scoring_agent failed after 3 attempts)"
+    )
+
+
 # ---------- run_case: no context bleed ----------
 def test_run_case_back_to_back_second_case_starts_from_its_own_record():
     _run(application=APPLICATION, run_id="run-1")
@@ -397,8 +592,7 @@ def test_run_case_agent_span_output_is_the_section_written(spans, step, expected
 
 
 def test_run_case_failing_step_marks_its_agent_span_error(spans):
-    with pytest.raises(ValueError):
-        _run(specs=FAILING_SPECS)
+    _run(specs=FAILING_SPECS)
 
     assert _agent_spans(spans)[0].status.status_code is StatusCode.ERROR
 
@@ -410,6 +604,48 @@ def test_run_case_trace_prints_a_block_per_step(spans):
 
     agents = [line.split()[3] for line in printout.splitlines() if line.startswith("step ")]
     assert agents == STEP_NAMES
+
+
+# ---------- failure simulation (SCOPE Part 5): the demo-failure modes ----------
+def _demo(mode, fake_llm, records):
+    llm = FallbackLLM(
+        fake_llm(EXTRACTION, ASSESSMENT, RISK, DECISION),
+        fake_llm(EXTRACTION, ASSESSMENT, RISK, DECISION),
+    )
+    specs = node_specs(llm, records, step_llms={"risk_scoring_agent": faults.faulty_llm(mode, llm)})
+    return run_case(APPLICATION, specs, run_id="demo", retry=NO_WAIT)
+
+
+DEMO_DECISIONS = [
+    pytest.param("recover", "approve", id="recover"),
+    pytest.param("fallback", "approve", id="fallback"),
+    pytest.param("exhaust", "refer", id="exhaust"),
+]
+DEMO_ATTEMPTS = [
+    pytest.param("recover", 2, id="recover"),
+    pytest.param("fallback", 1, id="fallback"),
+    pytest.param("exhaust", 3, id="exhaust"),
+]
+
+
+@pytest.mark.parametrize(("mode", "decision"), DEMO_DECISIONS)
+def test_failure_demo_mode_ends_in_expected_decision(fake_llm, records, mode, decision):
+    assert _demo(mode, fake_llm, records).state["recommendation"]["decision"] == decision
+
+
+@pytest.mark.parametrize(("mode", "attempts"), DEMO_ATTEMPTS)
+def test_failure_demo_mode_risk_step_takes_expected_attempts(
+    spans, fake_llm, records, mode, attempts
+):
+    _demo(mode, fake_llm, records)
+
+    assert _agent_spans(spans)[2].attributes[tracing.ATTEMPTS] == attempts
+
+
+def test_failure_demo_fallback_mode_shows_fallback_on_risk_step(spans, fake_llm, records):
+    _demo("fallback", fake_llm, records)
+
+    assert [event.name for event in _agent_spans(spans)[2].events] == ["fallback"]
 
 
 # ---------- real LLM (slow, live) ----------

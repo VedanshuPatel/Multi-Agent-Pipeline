@@ -12,11 +12,13 @@ from underwriting.bootstrap import (
     build_applications,
     build_driver_records,
     build_llm,
+    build_retry_policy,
     build_tracer_provider,
 )
 from underwriting.config import OVH_AI_ENDPOINTS, Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter
+from underwriting.retry import RetryPolicy
 
 ENDPOINT = "https://example.test/openai/v1"
 ENV = {
@@ -122,6 +124,13 @@ def test_build_applications_reads_configured_file(tmp_path):
     settings = _settings_with_file(tmp_path, "APPLICATIONS_PATH", content)
 
     assert build_applications(settings).list() == [application]
+
+
+# ---------- retry policy ----------
+def test_build_retry_policy_uses_configured_attempts_and_base_delay():
+    settings = Settings.from_env(ENV | {"RETRY_MAX_ATTEMPTS": "5", "RETRY_BASE_DELAY_S": "0.5"})
+
+    assert build_retry_policy(settings) == RetryPolicy(max_attempts=5, base_delay_s=0.5)
 
 
 # ---------- tracing ----------
