@@ -1,9 +1,10 @@
+import json
 import os
 
 import pydantic
 import pytest
 
-from underwriting.bootstrap import build_llm
+from underwriting.bootstrap import build_applications, build_driver_records, build_llm
 from underwriting.config import OVH_AI_ENDPOINTS, Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter
@@ -90,6 +91,28 @@ def test_build_llm_client_uses_configured_timeout(side):
 @pytest.mark.parametrize("side", ["primary", "fallback"])
 def test_build_llm_client_disables_sdk_retries(side):
     assert getattr(_llm(), side).client.max_retries == 0
+
+
+# ---------- repositories ----------
+def _settings_with_file(tmp_path, variable, content):
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(content))
+    return Settings.from_env(ENV | {variable: str(path)})
+
+
+def test_build_driver_records_reads_configured_file(tmp_path):
+    record = {"license_status": "valid", "violations": [], "claims": [], "vehicle": None}
+    settings = _settings_with_file(tmp_path, "DRIVER_RECORDS_PATH", {"D1234567": record})
+
+    assert build_driver_records(settings).find("D1234567") == record
+
+
+def test_build_applications_reads_configured_file(tmp_path):
+    application = {"case_id": "APP-T01"}
+    content = [{"expected_decision": "approve", "application": application}]
+    settings = _settings_with_file(tmp_path, "APPLICATIONS_PATH", content)
+
+    assert build_applications(settings).list() == [application]
 
 
 # ---------- real deployments (slow, live) ----------
