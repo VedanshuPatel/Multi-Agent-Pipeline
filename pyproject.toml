@@ -33,6 +33,10 @@ markers = [
     "slow: calls the real Azure OpenAI deployment (deselect with -m 'not slow')",
     "eval: live LLM call (Azure, or the OVHcloud fallback); skipped when AZURE_OPENAI_API_KEY is not set",
 ]
+filterwarnings = [
+    # langsmith (installed with langgraph) still calls an asyncio function Python 3.15 deprecates.
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:langsmith._internal._beta_decorator",
+]
 
 [tool.ruff]
 line-length = 100
