@@ -16,7 +16,7 @@ import openai
 import pydantic
 
 from underwriting import tracing
-from underwriting.errors import InvalidLLMResponse, LLMError, TransientLLMError
+from underwriting.errors import InvalidLLMResponse, LLMError, TransientLLMError, describe
 from underwriting.llm import LLMResponse, Usage
 
 # Never sent: the SDK refuses to start without a key, and anonymous calls omit the header.
@@ -175,17 +175,13 @@ def _domain_errors(schema: type[pydantic.BaseModel]) -> Generator[None]:
     try:
         yield
     except _TRANSIENT_SDK_ERRORS as exc:
-        raise TransientLLMError(_describe(exc)) from exc
+        raise TransientLLMError(describe(exc)) from exc
     except pydantic.ValidationError as exc:
         raise InvalidLLMResponse(f"output does not match {schema.__name__}: {exc}") from exc
     except openai.OpenAIError as exc:
-        raise LLMError(_describe(exc)) from exc
+        raise LLMError(describe(exc)) from exc
 
 
 def _set_only(**options: object) -> dict[str, object]:
     """Keep only the options that were set, so unset ones fall back to the provider default."""
     return {name: value for name, value in options.items() if value is not None}
-
-
-def _describe(error: Exception) -> str:
-    return f"{type(error).__name__}: {error}"

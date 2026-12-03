@@ -11,7 +11,7 @@ from typing import Protocol
 import pydantic
 
 from underwriting import tracing
-from underwriting.errors import LLMError
+from underwriting.errors import LLMError, describe
 
 
 @dataclass(frozen=True)
@@ -65,17 +65,13 @@ class FallbackLLM:
             return self.primary(**request)
         except LLMError as primary_error:
             tracing.add_event(
-                "fallback", f"primary failed ({_describe(primary_error)}); asking the fallback"
+                "fallback", f"primary failed ({describe(primary_error)}); asking the fallback"
             )
             try:
                 response = self.fallback(**request)
             except LLMError as fallback_error:
                 raise type(fallback_error)(
-                    f"primary failed ({_describe(primary_error)}); "
-                    f"fallback failed ({_describe(fallback_error)})"
+                    f"primary failed ({describe(primary_error)}); "
+                    f"fallback failed ({describe(fallback_error)})"
                 ) from fallback_error
-            return replace(response, fallback_error=_describe(primary_error))
-
-
-def _describe(error: Exception) -> str:
-    return f"{type(error).__name__}: {error}"
+            return replace(response, fallback_error=describe(primary_error))

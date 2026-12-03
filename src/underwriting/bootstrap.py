@@ -17,6 +17,7 @@ from underwriting.config import Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter, openai_client
 from underwriting.repositories import JsonApplications, JsonDriverRecords
+from underwriting.retry import RetryPolicy
 from underwriting.tracing import TerminalTraceExporter
 
 SERVICE_NAME = "underwriting"
@@ -53,6 +54,12 @@ def build_driver_records(settings: Settings) -> JsonDriverRecords:
 
 def build_applications(settings: Settings) -> JsonApplications:
     return JsonApplications(settings.applications_path)
+
+
+def build_retry_policy(settings: Settings) -> RetryPolicy:
+    return RetryPolicy(
+        max_attempts=settings.retry_max_attempts, base_delay_s=settings.retry_base_delay_s
+    )
 
 
 def build_tracer_provider(settings: Settings, stream: TextIO = sys.stdout) -> TracerProvider:
