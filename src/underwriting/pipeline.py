@@ -13,6 +13,8 @@ State-sharing mechanism (DESIGN.md sections 2-5):
   thread ID ``<case_id>:<run_id>``, so nothing from another case or an earlier run carries over.
   The checkpointer snapshots the record after each step; ``run_case`` returns those snapshots
   and then discards it.
+- **Traced.** Each run is one trace: a case span, with one agent span per step recording the
+  sections the step read and the section it wrote (``tracing.py``).
 """
 
 import copy
@@ -23,6 +25,7 @@ from typing import TypedDict
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from underwriting import tracing
 from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
 from underwriting.llm import LLM
@@ -90,7 +93,8 @@ def run_case(application: dict, specs: Sequence[NodeSpec], *, run_id: str) -> Ca
     case_id = application.get("case_id")
     thread_id = f"{case_id}:{run_id}"
     config = {"configurable": {"thread_id": thread_id}}
-    state = graph.invoke({"case_id": case_id, "application": application}, config)
+    with tracing.case_span(case_id, run_id, application):
+        state = graph.invoke({"case_id": case_id, "application": application}, config)
     history = reversed(list(graph.get_state_history(config)))
     # Step -1 is LangGraph's empty input checkpoint; step 0 is the initial record.
     snapshots = [snapshot.values for snapshot in history if snapshot.metadata["step"] >= 0]
@@ -122,10 +126,14 @@ def _build_graph(specs: Sequence[NodeSpec]) -> StateGraph:
 
 def _as_node(spec: NodeSpec) -> Callable[[CaseState], dict]:
     """The single-writer wrapper: the agent gets copies of its declared reads only, and its
-    result is written to its own section only."""
+    result is written to its own section only. Its span records exactly those reads and that
+    write."""
 
     def node(state: CaseState) -> dict:
-        inputs = [copy.deepcopy(state[section]) for section in spec.reads]
-        return {spec.writes: spec.run(*inputs)}
+        inputs = {section: copy.deepcopy(state[section]) for section in spec.reads}
+        with tracing.agent_span(spec.name, state["case_id"], inputs) as span:
+            output = spec.run(*inputs.values())
+            tracing.record_output(span, {spec.writes: output})
+        return {spec.writes: output}
 
     return node

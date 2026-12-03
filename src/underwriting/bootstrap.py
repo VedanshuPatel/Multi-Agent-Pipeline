@@ -4,10 +4,22 @@ Swapping a provider, data source or trace exporter is a change here only. Nothin
 package constructs adapters or SDK clients.
 """
 
+import sys
+from typing import TextIO
+
+from openinference.semconv.resource import ResourceAttributes
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+
 from underwriting.config import Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter, openai_client
 from underwriting.repositories import JsonApplications, JsonDriverRecords
+from underwriting.tracing import TerminalTraceExporter
+
+SERVICE_NAME = "underwriting"
 
 
 def build_llm(settings: Settings) -> FallbackLLM:
@@ -41,3 +53,23 @@ def build_driver_records(settings: Settings) -> JsonDriverRecords:
 
 def build_applications(settings: Settings) -> JsonApplications:
     return JsonApplications(settings.applications_path)
+
+
+def build_tracer_provider(settings: Settings, stream: TextIO = sys.stdout) -> TracerProvider:
+    """Where spans go: every case is printed to ``stream`` as it finishes and, when
+    PHOENIX_COLLECTOR_ENDPOINT is set, also sent to Phoenix.
+
+    The caller registers it with ``opentelemetry.trace.set_tracer_provider`` and shuts it down
+    on exit, which sends any spans still queued for Phoenix.
+    """
+    resource = Resource.create(
+        {"service.name": SERVICE_NAME, ResourceAttributes.PROJECT_NAME: SERVICE_NAME}
+    )
+    provider = TracerProvider(resource=resource)
+    # Synchronous, so each case prints the moment it finishes.
+    provider.add_span_processor(SimpleSpanProcessor(TerminalTraceExporter(stream)))
+    if settings.phoenix_collector_endpoint:
+        # Batched in the background, so a slow or absent Phoenix never slows the pipeline.
+        exporter = OTLPSpanExporter(endpoint=settings.phoenix_collector_endpoint)
+        provider.add_span_processor(BatchSpanProcessor(exporter))
+    return provider

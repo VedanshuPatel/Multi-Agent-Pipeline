@@ -5,7 +5,8 @@
   anonymous ones (the keyless OVHcloud fallback).
 
 Both return an ``LLMResponse`` whose token usage comes from the API (never estimated), and turn
-SDK errors into domain errors, so agents and retry logic never depend on the SDK.
+SDK errors into domain errors, so agents and retry logic never depend on the SDK. Each call is
+recorded as one LLM span: model, prompt version, generation parameters sent, and tokens.
 """
 
 from collections.abc import Generator
@@ -14,6 +15,7 @@ from contextlib import contextmanager
 import openai
 import pydantic
 
+from underwriting import tracing
 from underwriting.errors import InvalidLLMResponse, LLMError, TransientLLMError
 from underwriting.llm import LLMResponse, Usage
 
@@ -61,11 +63,23 @@ class ResponsesAdapter:
     def __call__(
         self, *, instructions: str, prompt: str, schema: type[pydantic.BaseModel]
     ) -> LLMResponse:
-        options = _set_only(
+        parameters = _set_only(
             temperature=self.temperature,
             max_output_tokens=self.max_output_tokens,
             reasoning={"effort": self.reasoning_effort} if self.reasoning_effort else None,
         )
+        with tracing.llm_span(self.deployment, instructions, parameters) as span:
+            answer = self._ask(instructions, prompt, schema, parameters)
+            tracing.record_llm_response(span, answer)
+        return answer
+
+    def _ask(
+        self,
+        instructions: str,
+        prompt: str,
+        schema: type[pydantic.BaseModel],
+        parameters: dict[str, object],
+    ) -> LLMResponse:
         with _domain_errors(schema):
             response = self.client.responses.parse(
                 model=self.deployment,
@@ -73,7 +87,7 @@ class ResponsesAdapter:
                 input=prompt,
                 text_format=schema,
                 store=False,
-                **options,
+                **parameters,
             )
         if response.output_parsed is None:
             raise InvalidLLMResponse("response carried no parsed output")
@@ -113,18 +127,32 @@ class ChatCompletionsAdapter:
     def __call__(
         self, *, instructions: str, prompt: str, schema: type[pydantic.BaseModel]
     ) -> LLMResponse:
-        options = _set_only(
-            temperature=self.temperature,
-            max_tokens=self.max_output_tokens,
-            extra_headers=NO_AUTH_HEADER if self.anonymous else None,
-        )
+        parameters = _set_only(temperature=self.temperature, max_tokens=self.max_output_tokens)
+        with tracing.llm_span(self.model, instructions, parameters) as span:
+            answer = self._ask(instructions, prompt, schema, parameters)
+            tracing.record_llm_response(span, answer)
+        return answer
+
+    def _ask(
+        self,
+        instructions: str,
+        prompt: str,
+        schema: type[pydantic.BaseModel],
+        parameters: dict[str, object],
+    ) -> LLMResponse:
+        # The header is a transport option, so it stays out of the traced generation parameters.
+        headers = _set_only(extra_headers=NO_AUTH_HEADER if self.anonymous else None)
         messages = [
             {"role": "system", "content": instructions},
             {"role": "user", "content": prompt},
         ]
         with _domain_errors(schema):
             completion = self.client.chat.completions.parse(
-                model=self.model, messages=messages, response_format=schema, **options
+                model=self.model,
+                messages=messages,
+                response_format=schema,
+                **parameters,
+                **headers,
             )
         parsed = completion.choices[0].message.parsed if completion.choices else None
         if parsed is None:
