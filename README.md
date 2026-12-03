@@ -21,6 +21,14 @@ cp .env.example .env    # then fill in your Azure OpenAI endpoint and key
 
 Every setting comes from an environment variable (or `.env`) and is validated at startup. [.env.example](.env.example) lists them all with their defaults. Only `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY` are required; the OVHcloud fallback needs no key. Business rules and prompts live in code, not in configuration.
 
+## Run
+
+```bash
+python -m underwriting run
+```
+
+Underwrites the three mock applications in `data/applications.json`, which are designed to be approved, denied and referred, one case at a time. As each case finishes, its trace prints (see Tracing), followed by a result line: the decision, the risk score, whether a human must review it, and the rules behind the decision. It needs the Azure values in `.env` and makes four LLM calls per case.
+
 ## Tracing
 
 Every case is traced with OpenTelemetry: one span for the case, one per agent step, and one per LLM call. When a case finishes, its trace prints to the terminal: one block per step (agent, status, attempts, timestamp, duration, model, tokens, and the full input and output), then a summary table. No trace files are written.
