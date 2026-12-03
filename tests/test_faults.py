@@ -3,8 +3,8 @@ import contextlib
 import pydantic
 import pytest
 
+from underwriting.errors import TransientLLMError
 from underwriting.faults import TimeoutInjectingLLM
-from underwriting.llm import TransientLLMError
 
 INNER_ANSWER = "answer from the inner llm"
 

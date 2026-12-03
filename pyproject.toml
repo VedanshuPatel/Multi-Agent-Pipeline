@@ -31,7 +31,7 @@ testpaths = ["tests"]
 addopts = "--strict-markers -p no:langsmith_plugin"
 markers = [
     "slow: calls the real Azure OpenAI deployment (deselect with -m 'not slow')",
-    "eval: paid API call; skipped when AZURE_OPENAI_API_KEY is not set",
+    "eval: live LLM call (Azure, or the OVHcloud fallback); skipped when AZURE_OPENAI_API_KEY is not set",
 ]
 
 [tool.ruff]

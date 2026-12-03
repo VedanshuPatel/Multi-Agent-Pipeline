@@ -6,7 +6,8 @@ pass it in place of a real LLM, so the failure is injected, never patched in.
 
 import pydantic
 
-from underwriting.llm import LLM, LLMResponse, TransientLLMError
+from underwriting.errors import TransientLLMError
+from underwriting.llm import LLM, LLMResponse
 
 
 class TimeoutInjectingLLM:
