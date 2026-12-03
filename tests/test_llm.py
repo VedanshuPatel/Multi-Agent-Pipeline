@@ -1,6 +1,8 @@
 import pydantic
 import pytest
+from opentelemetry import trace
 
+from underwriting import tracing
 from underwriting.errors import InvalidLLMResponse, LLMError, TransientLLMError
 from underwriting.llm import FallbackLLM, LLMResponse, Usage
 
@@ -90,3 +92,36 @@ def test_fallback_llm_non_llm_error_is_not_swallowed():
     # A bug is not an LLM failure: it must surface, not silently switch models.
     with pytest.raises(KeyError):
         _call(FallbackLLM(_failing(KeyError("bug")), _answering(FALLBACK_ANSWER)))
+
+
+# ---------- FallbackLLM: the fallback shows in the trace ----------
+def _events_of_step(llm, spans):
+    """Call the LLM inside a stand-in agent step and return that step's span events."""
+    with trace.get_tracer("test").start_as_current_span("step"):
+        _call(llm)
+    (step,) = spans()
+    return step.events
+
+
+def test_fallback_llm_primary_failure_adds_fallback_event_to_current_step(spans):
+    llm = FallbackLLM(
+        _failing(TransientLLMError("Request timed out.")), _answering(FALLBACK_ANSWER)
+    )
+
+    assert [event.name for event in _events_of_step(llm, spans)] == ["fallback"]
+
+
+def test_fallback_llm_fallback_event_names_primary_error(spans):
+    llm = FallbackLLM(
+        _failing(TransientLLMError("Request timed out.")), _answering(FALLBACK_ANSWER)
+    )
+
+    (event,) = _events_of_step(llm, spans)
+
+    assert "TransientLLMError: Request timed out." in event.attributes[tracing.EVENT_MESSAGE]
+
+
+def test_fallback_llm_primary_success_adds_no_event(spans):
+    llm = FallbackLLM(_answering(PRIMARY_ANSWER), _exploding)
+
+    assert list(_events_of_step(llm, spans)) == []

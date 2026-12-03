@@ -21,6 +21,12 @@ cp .env.example .env    # then fill in your Azure OpenAI endpoint and key
 
 Every setting comes from an environment variable (or `.env`) and is validated at startup. [.env.example](.env.example) lists them all with their defaults. Only `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY` are required; the OVHcloud fallback needs no key. Business rules and prompts live in code, not in configuration.
 
+## Tracing
+
+Every case is traced with OpenTelemetry: one span for the case, one per agent step, and one per LLM call. When a case finishes, its trace prints to the terminal: one block per step (agent, status, attempts, timestamp, duration, model, tokens, and the full input and output), then a summary table. No trace files are written.
+
+To also browse traces in [Arize Phoenix](https://phoenix.arize.com), which runs locally with no account or key, start Phoenix (for example `docker run -p 6006:6006 arizephoenix/phoenix`) and set `PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces` in `.env`. Phoenix is not a project dependency.
+
 ## Tests
 
 ```bash

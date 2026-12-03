@@ -27,6 +27,15 @@ def render(case_data: dict) -> str:
     return json.dumps(case_data, indent=2, sort_keys=True, ensure_ascii=False)
 
 
+def version_of(instructions: str) -> str | None:
+    """The version of the prompt with exactly these instructions; None if no prompt has them.
+
+    LLM spans use it to record the prompt version without the LLM interface carrying it.
+    """
+    versions = {prompt.instructions: prompt.version for prompt in _ALL}
+    return versions.get(instructions)
+
+
 INTAKE = _prompt(
     "intake-v1",
     """\
@@ -90,3 +99,5 @@ As guidance, a risk score below 35 usually means approve, 35-64 refer, and 65 or
 use judgment. Never choose a decision outside allowed_decisions. Write a rationale of two or
 three sentences citing the specific facts, and any rules_triggered, behind the decision.""",
 )
+
+_ALL = (INTAKE, ENRICHMENT, RISK_SCORING, RECOMMENDATION)

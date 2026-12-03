@@ -1,10 +1,19 @@
+import io
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pydantic
 import pytest
 
-from underwriting.bootstrap import build_applications, build_driver_records, build_llm
+from underwriting import tracing
+from underwriting.bootstrap import (
+    build_applications,
+    build_driver_records,
+    build_llm,
+    build_tracer_provider,
+)
 from underwriting.config import OVH_AI_ENDPOINTS, Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter
@@ -113,6 +122,82 @@ def test_build_applications_reads_configured_file(tmp_path):
     settings = _settings_with_file(tmp_path, "APPLICATIONS_PATH", content)
 
     assert build_applications(settings).list() == [application]
+
+
+# ---------- tracing ----------
+class _FakeCollector(BaseHTTPRequestHandler):
+    """A stand-in for Phoenix's trace collector: accepts OTLP posts and remembers their paths."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.paths.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass  # keep test output quiet
+
+
+@pytest.fixture
+def phoenix():
+    server = HTTPServer(("127.0.0.1", 0), _FakeCollector)
+    server.paths = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def tracer_provider():
+    """Builds tracer providers from env values and shuts each one down after the test."""
+    providers = []
+
+    def build(env=ENV, stream=None):
+        provider = build_tracer_provider(Settings.from_env(env), stream or io.StringIO())
+        providers.append(provider)
+        return provider
+
+    yield build
+    for provider in providers:
+        provider.shutdown()
+
+
+def _end_case(provider):
+    root = provider.get_tracer("test").start_span(
+        "underwriting_case", attributes={tracing.CASE_ID: "APP-T01"}
+    )
+    root.end()
+
+
+def test_build_tracer_provider_prints_each_case_to_given_stream(tracer_provider):
+    stream = io.StringIO()
+    provider = tracer_provider(stream=stream)
+
+    _end_case(provider)
+
+    assert stream.getvalue().startswith("case APP-T01")
+
+
+def test_build_tracer_provider_with_phoenix_endpoint_sends_spans_there(tracer_provider, phoenix):
+    endpoint = f"http://127.0.0.1:{phoenix.server_port}/v1/traces"
+    provider = tracer_provider(ENV | {"PHOENIX_COLLECTOR_ENDPOINT": endpoint})
+
+    _end_case(provider)
+    provider.force_flush()
+
+    assert phoenix.paths == ["/v1/traces"]
+
+
+RESOURCE_ATTRIBUTES = [
+    pytest.param("service.name", "underwriting", id="service"),
+    pytest.param("openinference.project.name", "underwriting", id="phoenix-project"),
+]
+
+
+@pytest.mark.parametrize(("attribute", "expected"), RESOURCE_ATTRIBUTES)
+def test_build_tracer_provider_names_the_service(tracer_provider, attribute, expected):
+    assert tracer_provider().resource.attributes[attribute] == expected
 
 
 # ---------- real deployments (slow, live) ----------

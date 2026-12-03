@@ -10,6 +10,7 @@ from typing import Protocol
 
 import pydantic
 
+from underwriting import tracing
 from underwriting.errors import LLMError
 
 
@@ -47,8 +48,9 @@ class LLM(Protocol):
 class FallbackLLM:
     """Asks ``primary``; if it fails with any ``LLMError``, asks ``fallback`` instead.
 
-    The answer records why the primary failed. If the fallback fails too, its error type is
-    raised, with both failures in the message, so retry-then-escalate still applies.
+    The answer records why the primary failed, and so does a ``fallback`` event on the running
+    step's span. If the fallback fails too, its error type is raised, with both failures in the
+    message, so retry-then-escalate still applies.
     """
 
     def __init__(self, primary: LLM, fallback: LLM) -> None:
@@ -62,6 +64,9 @@ class FallbackLLM:
         try:
             return self.primary(**request)
         except LLMError as primary_error:
+            tracing.add_event(
+                "fallback", f"primary failed ({_describe(primary_error)}); asking the fallback"
+            )
             try:
                 response = self.fallback(**request)
             except LLMError as fallback_error:
