@@ -7,7 +7,12 @@ from openinference.semconv.trace import SpanAttributes
 from opentelemetry.trace import StatusCode
 
 from underwriting import tracing
-from underwriting.models import EnrichmentAssessment, IntakeExtraction, RiskAssessment
+from underwriting.models import (
+    EnrichmentAssessment,
+    IntakeExtraction,
+    RecommendationDecision,
+    RiskAssessment,
+)
 from underwriting.pipeline import NodeSpec, node_specs, run_case
 
 APPLICATION = {
@@ -48,6 +53,8 @@ ASSESSMENT = EnrichmentAssessment(undisclosed_items=[], summary="Clean record.")
 RISK = RiskAssessment(
     risk_score=22, risk_factors=["20 years licensed, clean record"], rationale="Low risk."
 )
+DECISION = RecommendationDecision(decision="approve", rationale="Clean record, low risk.")
+DUI_RECORD = RECORD | {"violations": [{"date": "2025-09-12", "type": "DUI"}]}
 
 
 # Simple stand-in steps: each output depends only on what the step read, so a value
@@ -64,12 +71,22 @@ def _echo_risk(intake, enrichment):
     return {"scored": intake["name"], "after": enrichment["checked"]}
 
 
+def _echo_recommendation(intake, enrichment, risk):
+    return {"decided": intake["name"], "checked": enrichment["checked"], "scored": risk["scored"]}
+
+
 ECHO_SPECS = [
     NodeSpec("intake_agent", reads=("application",), writes="intake", run=_echo_intake),
     NodeSpec("enrichment_agent", reads=("intake",), writes="enrichment", run=_echo_enrichment),
     NodeSpec("risk_scoring_agent", reads=("intake", "enrichment"), writes="risk", run=_echo_risk),
+    NodeSpec(
+        "recommendation_agent",
+        reads=("intake", "enrichment", "risk"),
+        writes="recommendation",
+        run=_echo_recommendation,
+    ),
 ]
-STEP_NAMES = ["intake_agent", "enrichment_agent", "risk_scoring_agent"]
+STEP_NAMES = ["intake_agent", "enrichment_agent", "risk_scoring_agent", "recommendation_agent"]
 
 
 # A misbehaving step that edits the section it was given.
@@ -114,7 +131,7 @@ def records(fake_driver_records):
 
 @pytest.fixture
 def llm(fake_llm):
-    return fake_llm(EXTRACTION, ASSESSMENT, RISK)
+    return fake_llm(EXTRACTION, ASSESSMENT, RISK, DECISION)
 
 
 @pytest.fixture
@@ -130,6 +147,7 @@ def test_node_specs_declare_reads_and_writes_in_pipeline_order(specs):
         ("intake_agent", ("application",), "intake"),
         ("enrichment_agent", ("intake",), "enrichment"),
         ("risk_scoring_agent", ("intake", "enrichment"), "risk"),
+        ("recommendation_agent", ("intake", "enrichment", "risk"), "recommendation"),
     ]
 
 
@@ -153,7 +171,7 @@ def test_run_case_final_state_holds_enrichment_from_driver_records(specs):
 def test_run_case_risk_scoring_receives_what_intake_and_enrichment_wrote(specs, llm):
     state = run_case(APPLICATION, specs, run_id="run-1").state
 
-    sent = json.loads(llm.calls[-1]["prompt"])
+    sent = json.loads(llm.calls[2]["prompt"])
 
     assert sent == {"intake": state["intake"], "enrichment": state["enrichment"]}
 
@@ -163,8 +181,36 @@ def test_run_case_final_state_holds_risk_level_from_score(specs):
     assert run_case(APPLICATION, specs, run_id="run-1").state["risk"]["risk_level"] == "low"
 
 
+def test_run_case_recommendation_receives_what_earlier_steps_wrote(specs, llm):
+    state = run_case(APPLICATION, specs, run_id="run-1").state
+
+    sent = json.loads(llm.calls[3]["prompt"])
+
+    sections = ("intake", "enrichment", "risk")
+    assert {key: sent[key] for key in sections} == {key: state[key] for key in sections}
+
+
+def test_run_case_final_state_holds_recommended_decision(specs):
+    assert run_case(APPLICATION, specs, run_id="run-1").state["recommendation"]["decision"] == (
+        "approve"
+    )
+
+
+def test_run_case_dui_in_driving_record_limits_recommendation_to_deny(
+    fake_llm, fake_driver_records
+):
+    # The DUI comes from enrichment's record and the 36-month window from intake's date.
+    deny = RecommendationDecision(decision="deny", rationale="Recent DUI.")
+    llm = fake_llm(EXTRACTION, ASSESSMENT, RISK, deny)
+    specs = node_specs(llm, fake_driver_records({"D1234567": DUI_RECORD}))
+
+    state = run_case(APPLICATION, specs, run_id="run-1").state
+
+    assert state["recommendation"]["allowed_decisions"] == ["deny"]
+
+
 # ---------- run_case: single writer ----------
-@pytest.mark.parametrize("step", [1, 2, 3], ids=STEP_NAMES)
+@pytest.mark.parametrize("step", [1, 2, 3, 4], ids=STEP_NAMES)
 def test_run_case_step_adds_only_its_own_section(specs, step):
     snapshots = run_case(APPLICATION, specs, run_id="run-1").snapshots
 
@@ -173,7 +219,7 @@ def test_run_case_step_adds_only_its_own_section(specs, step):
     assert added == {specs[step - 1].writes}
 
 
-@pytest.mark.parametrize("step", [1, 2, 3], ids=STEP_NAMES)
+@pytest.mark.parametrize("step", [1, 2, 3, 4], ids=STEP_NAMES)
 def test_run_case_step_leaves_earlier_sections_unchanged(specs, step):
     snapshots = run_case(APPLICATION, specs, run_id="run-1").snapshots
     before, after = snapshots[step - 1], snapshots[step]
@@ -205,7 +251,7 @@ def test_run_case_snapshots_add_one_section_per_step_in_order():
 
     added = [set(after) - set(before) for before, after in pairwise(snapshots)]
 
-    assert added == [{"intake"}, {"enrichment"}, {"risk"}]
+    assert added == [{"intake"}, {"enrichment"}, {"risk"}, {"recommendation"}]
 
 
 def test_run_case_step_reading_unwritten_section_raises_value_error():
@@ -300,6 +346,15 @@ STEP_INPUTS = [
         {"intake": {"name": "Test Driver"}, "enrichment": {"checked": "Test Driver"}},
         id="risk_scoring_agent",
     ),
+    pytest.param(
+        3,
+        {
+            "intake": {"name": "Test Driver"},
+            "enrichment": {"checked": "Test Driver"},
+            "risk": {"scored": "Test Driver", "after": "Test Driver"},
+        },
+        id="recommendation_agent",
+    ),
 ]
 
 
@@ -317,6 +372,17 @@ STEP_OUTPUTS = [
     pytest.param(1, {"enrichment": {"checked": "Test Driver"}}, id="enrichment_agent"),
     pytest.param(
         2, {"risk": {"scored": "Test Driver", "after": "Test Driver"}}, id="risk_scoring_agent"
+    ),
+    pytest.param(
+        3,
+        {
+            "recommendation": {
+                "decided": "Test Driver",
+                "checked": "Test Driver",
+                "scored": "Test Driver",
+            }
+        },
+        id="recommendation_agent",
     ),
 ]
 

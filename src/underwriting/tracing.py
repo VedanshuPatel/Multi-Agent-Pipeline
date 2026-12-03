@@ -14,7 +14,7 @@ Spans go to the global tracer provider, which ``bootstrap.build_tracer_provider`
 """
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TextIO
@@ -47,7 +47,7 @@ _tracer = trace.get_tracer("underwriting")
 
 # ---------- recording ----------
 @contextmanager
-def case_span(case_id: str | None, run_id: str, application: dict) -> Iterator[Span]:
+def case_span(case_id: str | None, run_id: str, application: dict) -> Generator[Span]:
     """The root span of one run of one case."""
     attributes = {CASE_ID: case_id, RUN_ID: run_id, **_input(application)}
     with _span("underwriting_case", OpenInferenceSpanKindValues.CHAIN, attributes) as span:
@@ -55,7 +55,7 @@ def case_span(case_id: str | None, run_id: str, application: dict) -> Iterator[S
 
 
 @contextmanager
-def agent_span(name: str, case_id: str | None, inputs: Mapping[str, object]) -> Iterator[Span]:
+def agent_span(name: str, case_id: str | None, inputs: Mapping[str, object]) -> Generator[Span]:
     """One step: ``inputs`` are the sections it read, recorded before the agent can touch them."""
     attributes = {
         SpanAttributes.AGENT_NAME: name,
@@ -75,7 +75,7 @@ def record_output(span: Span, output: Mapping[str, object]) -> None:
 
 
 @contextmanager
-def llm_span(model: str, instructions: str, parameters: Mapping[str, object]) -> Iterator[Span]:
+def llm_span(model: str, instructions: str, parameters: Mapping[str, object]) -> Generator[Span]:
     """One LLM call to the ``model`` requested, with the generation ``parameters`` sent."""
     attributes = {
         SpanAttributes.LLM_MODEL_NAME: model,
@@ -111,7 +111,7 @@ def add_event(name: str, message: str) -> None:
 @contextmanager
 def _span(
     name: str, kind: OpenInferenceSpanKindValues, attributes: Mapping[str, object]
-) -> Iterator[Span]:
+) -> Generator[Span]:
     """A span that is OK when its block finishes, and ERROR (with the exception) when it raises."""
     known = {key: value for key, value in attributes.items() if value is not None}
     with _tracer.start_as_current_span(name, attributes={_KIND: kind.value, **known}) as span:
