@@ -52,4 +52,4 @@ pytest -m "not slow"    # fast suite: fakes only, no network, runs in seconds
 pytest -m slow -rs      # live LLM calls (Azure is paid, the fallback is free); skipped when no key is set
 ```
 
-CI (GitHub Actions) runs the fast suite on every pull request and on every push to `main`. It never calls an LLM.
+CI (GitHub Actions) runs on every pull request and every push to `main`, in three jobs: ruff (lint and formatting), the fast suite (the gate), then the slow suite. The slow suite skips every live test, because CI is never given an API key, so CI never calls an LLM.
