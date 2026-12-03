@@ -1,14 +1,50 @@
 name: CI
 
+# Lint, then the fast tests, then the slow (live LLM) tests, which always skip here: CI is
+# never given an API key, so it never calls an LLM.
+
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  lint:
+    name: Lint and format (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
   fast:
     name: Fast tests (gate)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -25,3 +61,28 @@ jobs:
 
       - name: Run fast tests
         run: pytest -m "not slow"
+
+  slow:
+    name: Slow tests (skipped in CI, no API key)
+    needs: fast
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Set empty on purpose: every live LLM test skips, and -rs prints why.
+      AZURE_OPENAI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run slow tests
+        run: pytest -m slow -rs
