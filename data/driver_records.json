@@ -1,0 +1,20 @@
+{
+  "D1234567": {
+    "license_status": "valid",
+    "violations": [],
+    "claims": [],
+    "vehicle": {"vin": "4T1B11HK5MU000001", "safety_rating": 5, "theft_risk": "low"}
+  },
+  "D7654321": {
+    "license_status": "valid",
+    "violations": [{"date": "2025-09-12", "type": "DUI"}],
+    "claims": [],
+    "vehicle": {"vin": "2HGFC2F69KH000002", "safety_rating": 5, "theft_risk": "medium"}
+  },
+  "D5550199": {
+    "license_status": "valid",
+    "violations": [{"date": "2025-07-19", "type": "speeding"}],
+    "claims": [{"date": "2026-03-14", "type": "collision", "at_fault": true, "amount_usd": 8200}],
+    "vehicle": {"vin": "1FA6P8CF5R5000003", "safety_rating": 4, "theft_risk": "high"}
+  }
+}

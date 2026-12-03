@@ -1,0 +1,74 @@
+[
+  {
+    "expected_decision": "approve",
+    "application": {
+      "case_id": "APP-1001",
+      "application_date": "2026-11-15",
+      "applicant": {
+        "full_name": "Maya Chen",
+        "date_of_birth": "03/22/1984",
+        "license_number": "D1234567",
+        "license_state": "MA",
+        "years_licensed": "20 years"
+      },
+      "vehicle": {
+        "year": "2021",
+        "make": "Toyota",
+        "model": "Camry",
+        "vin": "4T1B11HK5MU000001",
+        "annual_mileage": "about 9,000",
+        "primary_use": "commute"
+      },
+      "coverage": {"type": "full", "deductible": "$500"},
+      "notes": "No accidents or tickets ever. The car is garage-kept and I use it for a short commute."
+    }
+  },
+  {
+    "expected_decision": "deny",
+    "application": {
+      "case_id": "APP-1002",
+      "application_date": "2026-11-15",
+      "applicant": {
+        "full_name": "Jordan Reyes",
+        "date_of_birth": "June 10, 1997",
+        "license_number": "D7654321",
+        "license_state": "MA",
+        "years_licensed": "11"
+      },
+      "vehicle": {
+        "year": "2019",
+        "make": "Honda",
+        "model": "Civic",
+        "vin": "2HGFC2F69KH000002",
+        "annual_mileage": "12000",
+        "primary_use": "commute"
+      },
+      "coverage": {"type": "full", "deductible": "$1,000"},
+      "notes": "I had a DUI in September 2025 and completed the alcohol education program. No accidents."
+    }
+  },
+  {
+    "expected_decision": "refer",
+    "application": {
+      "case_id": "APP-1003",
+      "application_date": "2026-11-15",
+      "applicant": {
+        "full_name": "Tyler Brooks",
+        "date_of_birth": "2005-04-02",
+        "license_number": "D5550199",
+        "license_state": "MA",
+        "years_licensed": "3"
+      },
+      "vehicle": {
+        "year": "2024",
+        "make": "Ford",
+        "model": "Mustang GT",
+        "vin": "1FA6P8CF5R5000003",
+        "annual_mileage": "15,000 miles",
+        "primary_use": "pleasure"
+      },
+      "coverage": {"type": "full", "deductible": "$500"},
+      "notes": "Got a speeding ticket last year, nothing else."
+    }
+  }
+]
