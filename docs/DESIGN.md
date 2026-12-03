@@ -129,6 +129,8 @@ Following the integration article (Use Case 5):
 | Observability record | OpenTelemetry spans (section 12), printed to the terminal and sent to Phoenix when enabled | As long as the trace backend keeps them. The repository writes no trace files |
 | Long-term memory | None | Out of scope. Swapping `InMemorySaver` for `SqliteSaver` would let an escalated case resume at its failed step on a later day |
 
+**If the process dies mid-case,** the case is run again from the start. The steps only read records and call LLMs, so repeating them changes nothing outside the pipeline and costs a few LLM calls. Resuming at the failed step instead would need a durable checkpointer (section 3), and would keep the applicant's data on disk.
+
 **Data access** goes through repositories: `DriverRecordRepository.find(license_number)` and `ApplicationRepository.list()`, with JSON-file implementations today. A real MVR or claims API, or a database, would be one new class that maps its format into the same record shape. Agents don't change.
 
 ## 11. Configuration and composition
@@ -142,21 +144,29 @@ Following the integration article (Use Case 5):
 
 ## 12. Observability
 
-Hand-made OpenTelemetry spans, using OpenInference attribute names:
+Hand-made OpenTelemetry spans (`tracing.py`), using OpenInference attribute names, so any OpenInference-aware backend can read them:
 
-- **Agent span (one per node):**
+- **Case span (one per run, the root):** `case_id`, `run_id`, the application as input. Each case is one trace.
+- **Agent span (one per node, a child of the case span):**
   - the agent's name, `case_id`
-  - input: exactly the sections the node read; output: the section it wrote
-  - attempts, status (OK/ERROR) and error messages
+  - input: exactly the sections the node read, recorded before the agent runs; output: the section it wrote
+  - attempts, status (OK/ERROR) and the error
+  - events, such as the fallback model answering after the primary failed, with the primary's error
 - **LLM span (one per call, a child of the agent span):**
-  - model name, prompt version, generation parameters
+  - the model requested, replaced by the model that answered; the prompt version; the generation parameters actually sent
   - input, cached, cache-write and output tokens, **taken from the API's own usage report and never estimated**
-  - the fallback reason, when the fallback answered
+  - a failed call is an ERROR span with its error; a fallback call that follows is its own span
+  - The prompt version is looked up from the instructions (`prompts.version_of`), so the `LLM` interface doesn't carry it.
 - **Escalation:** its own span.
 - **Timing:** each span's start and end give the timestamp and duration.
 - **Exporters:**
-  - **Our terminal printer (default):** after each case, a per-step table (agent, status, attempts, duration, tokens, model, key output) plus the case's cost and latency.
-  - **Arize Phoenix (optional):** runs locally with no account or key, enabled by setting `PHOENIX_COLLECTOR_ENDPOINT`.
+  - **Our terminal printout (default):** each case prints the moment it finishes:
+    1. a header line: case, run, trace ID, status, end-to-end duration
+    2. one block per step, using the observability article's field names: `step`, `agent`, `status`, `attempts`, `timestamp`, `duration_ms`, `model`, and `input_tokens` / `cached_input_tokens` / `output_tokens` summed over every LLM call of the step; then the full input and output as JSON; then the step's events
+    3. a summary table, one row per step, plus a total row with the case's end-to-end duration and summed tokens
+
+    Part 4 adds the case's cost.
+  - **Arize Phoenix (optional):** runs locally with no account or key, enabled by setting `PHOENIX_COLLECTOR_ENDPOINT`. Spans are sent in the background, so a slow or absent Phoenix never slows a case.
   - Because the spans are standard OpenTelemetry, a production backend (e.g. Grafana, Datadog, Azure Monitor) is just another exporter.
 - **Privacy:** traces contain fictional applicants only; a production system would redact personal data before export.
 
@@ -199,3 +209,4 @@ Durable or multi-day case storage, human-in-the-loop resume, queues and webhooks
 | 2026-12-02 | Moved all rules into `guardrails.py`; added input validation, injection screening, output checks and `rules_triggered` | Every model-proof rule in one auditable place; explainable decisions |
 | 2026-12-02 | Added repositories (enrichment now takes `records`), `config.py`, `bootstrap.py` and `errors.py` | Data sources, providers and settings can change without touching agents |
 | 2026-12-02 | Replaced the JSONL trace files with OpenTelemetry spans (terminal printer; Phoenix optional) | A standard, vendor-neutral format; no local files; LangSmith rejected because it needs an account and a key |
+| 2026-12-03 | Observability detailed while building it: a case span as each trace's root; step blocks with the article's fields plus the full input and output; the fallback as a step event. Added what happens when the process dies mid-case | Every case reads as one trace, and the terminal printout alone is complete evidence |
