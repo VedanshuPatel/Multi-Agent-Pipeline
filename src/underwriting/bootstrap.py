@@ -7,6 +7,7 @@ package constructs adapters or SDK clients.
 from underwriting.config import Settings
 from underwriting.llm import FallbackLLM
 from underwriting.openai_adapter import ChatCompletionsAdapter, ResponsesAdapter, openai_client
+from underwriting.repositories import JsonApplications, JsonDriverRecords
 
 
 def build_llm(settings: Settings) -> FallbackLLM:
@@ -32,3 +33,11 @@ def build_llm(settings: Settings) -> FallbackLLM:
         anonymous=True,
     )
     return FallbackLLM(primary, fallback)
+
+
+def build_driver_records(settings: Settings) -> JsonDriverRecords:
+    return JsonDriverRecords(settings.driver_records_path)
+
+
+def build_applications(settings: Settings) -> JsonApplications:
+    return JsonApplications(settings.applications_path)
