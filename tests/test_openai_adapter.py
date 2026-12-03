@@ -1,10 +1,14 @@
+import json
 from types import SimpleNamespace
 
 import httpx2
 import openai
 import pydantic
 import pytest
+from openinference.semconv.trace import SpanAttributes
+from opentelemetry.trace import StatusCode
 
+from underwriting import prompts
 from underwriting.errors import InvalidLLMResponse, LLMError, TransientLLMError
 from underwriting.openai_adapter import (
     ANONYMOUS_API_KEY,
@@ -308,6 +312,85 @@ def test_chat_adapter_transient_sdk_error_raises_transient_llm_error(sdk_error):
 def test_chat_adapter_authentication_error_raises_non_retryable_llm_error():
     with pytest.raises(LLMError, check=lambda error: type(error) is LLMError):
         _ask(_ovh(error=AUTH_ERROR))
+
+
+# ---------- both adapters: one LLM span per call ----------
+ADAPTERS = [pytest.param(_azure, id="responses"), pytest.param(_ovh, id="chat")]
+REQUESTED_MODELS = [
+    pytest.param(_azure, DEPLOYMENT, id="responses"),
+    pytest.param(_ovh, FALLBACK_MODEL, id="chat"),
+]
+
+
+def _llm_span(spans):
+    (span,) = spans()
+    return span
+
+
+def _parameters(spans):
+    return json.loads(_llm_span(spans).attributes[SpanAttributes.LLM_INVOCATION_PARAMETERS])
+
+
+def _fail(adapter):
+    with pytest.raises(LLMError):
+        _ask(adapter(error=AUTH_ERROR))
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_adapter_call_records_one_llm_span(spans, adapter):
+    _ask(adapter())
+
+    assert [span.attributes[SpanAttributes.OPENINFERENCE_SPAN_KIND] for span in spans()] == ["LLM"]
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_adapter_llm_span_records_tokens_the_api_reported(spans, adapter):
+    response = _ask(adapter())
+
+    tokens = _llm_span(spans).attributes[SpanAttributes.LLM_TOKEN_COUNT_PROMPT]
+
+    assert tokens == response.usage.input_tokens
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_adapter_llm_span_records_prompt_version(spans, adapter):
+    adapter()(instructions=prompts.INTAKE.instructions, prompt=PROMPT, schema=_Answer)
+
+    version = _llm_span(spans).attributes[SpanAttributes.LLM_PROMPT_TEMPLATE_VERSION]
+
+    assert version == prompts.INTAKE.version
+
+
+@pytest.mark.parametrize(("adapter", "model"), REQUESTED_MODELS)
+def test_adapter_failed_call_records_requested_model(spans, adapter, model):
+    _fail(adapter)
+
+    assert _llm_span(spans).attributes[SpanAttributes.LLM_MODEL_NAME] == model
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_adapter_failed_call_marks_llm_span_error(spans, adapter):
+    _fail(adapter)
+
+    assert _llm_span(spans).status.status_code is StatusCode.ERROR
+
+
+def test_responses_adapter_llm_span_records_generation_parameters_sent(spans):
+    _ask(_azure(max_output_tokens=8000, reasoning_effort="low"))
+
+    assert _parameters(spans) == {"max_output_tokens": 8000, "reasoning": {"effort": "low"}}
+
+
+def test_chat_adapter_llm_span_records_generation_parameters_sent(spans):
+    _ask(_ovh(temperature=0.0, max_output_tokens=2000))
+
+    assert _parameters(spans) == {"temperature": 0.0, "max_tokens": 2000}
+
+
+def test_chat_adapter_llm_span_leaves_auth_header_out_of_parameters(spans):
+    _ask(_ovh(anonymous=True))
+
+    assert _parameters(spans) == {}
 
 
 # ---------- openai_client ----------

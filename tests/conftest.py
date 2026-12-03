@@ -11,6 +11,8 @@ Fixtures:
 - `exploding_llm`: an LLM that fails the test if it is ever called.
 - `fake_driver_records`: the FakeDriverRecords class. `fake_driver_records({license: record})`
   builds a DriverRecordRepository over a dict that remembers every license looked up.
+- `spans`: starts the test with no recorded spans; `spans()` returns the spans finished so far.
+  Spans stay in memory: the test tracer provider has no other exporter.
 - `real_llm`: the real LLM (Azure primary + OVHcloud fallback) from `bootstrap`, slow tests only.
 - `applications`: the mock applications in `data/`, by case ID, read through the repository.
 - `driver_records`: the mock driver records in `data/`, as a `DriverRecordRepository`.
@@ -21,6 +23,10 @@ from pathlib import Path
 
 import pytest
 from dotenv import load_dotenv
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from underwriting.bootstrap import build_llm
 from underwriting.config import Settings
@@ -85,6 +91,22 @@ def exploding_llm():
 @pytest.fixture
 def fake_driver_records():
     return FakeDriverRecords
+
+
+@pytest.fixture(scope="session")
+def span_exporter():
+    # OpenTelemetry allows one global tracer provider per process, so it is set once per session.
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    return exporter
+
+
+@pytest.fixture
+def spans(span_exporter):
+    span_exporter.clear()
+    return span_exporter.get_finished_spans
 
 
 @pytest.fixture(scope="session")

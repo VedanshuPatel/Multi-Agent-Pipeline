@@ -1,8 +1,12 @@
 import copy
+import json
 from itertools import pairwise
 
 import pytest
+from openinference.semconv.trace import SpanAttributes
+from opentelemetry.trace import StatusCode
 
+from underwriting import tracing
 from underwriting.models import EnrichmentAssessment, IntakeExtraction
 from underwriting.pipeline import NodeSpec, node_specs, run_case
 
@@ -70,8 +74,28 @@ CHANGING_SPECS = [
 ]
 
 
+def _failing_intake(application):
+    raise ValueError("bad step")
+
+
+FAILING_SPECS = [
+    NodeSpec("intake_agent", reads=("application",), writes="intake", run=_failing_intake)
+]
+
+
 def _run(application=APPLICATION, specs=ECHO_SPECS, run_id="run-1"):
     return run_case(application, specs, run_id=run_id)
+
+
+def _case_span(spans):
+    (case,) = [span for span in spans() if span.parent is None]
+    return case
+
+
+def _agent_spans(spans):
+    kind = SpanAttributes.OPENINFERENCE_SPAN_KIND
+    agents = [span for span in spans() if span.attributes.get(kind) == "AGENT"]
+    return sorted(agents, key=lambda span: span.start_time)
 
 
 @pytest.fixture
@@ -190,6 +214,85 @@ def test_run_case_rerun_of_same_case_repeats_history_exactly():
 
 def test_run_case_thread_id_combines_case_id_and_run_id():
     assert _run(run_id="run-7").thread_id == "APP-T01:run-7"
+
+
+# ---------- run_case: tracing ----------
+def test_run_case_traces_case_as_single_root_span(spans):
+    _run()
+
+    assert [span.name for span in spans() if span.parent is None] == ["underwriting_case"]
+
+
+def test_run_case_case_span_records_run_id(spans):
+    _run(run_id="run-7")
+
+    assert _case_span(spans).attributes[tracing.RUN_ID] == "run-7"
+
+
+def test_run_case_traces_one_agent_span_per_step_in_order(spans):
+    _run()
+
+    assert [span.name for span in _agent_spans(spans)] == ["intake_agent", "enrichment_agent"]
+
+
+def test_run_case_agent_spans_are_children_of_case_span(spans):
+    _run()
+
+    parents = {span.parent.span_id for span in _agent_spans(spans)}
+
+    assert parents == {_case_span(spans).context.span_id}
+
+
+def test_run_case_agent_spans_record_case_id(spans):
+    _run()
+
+    assert {span.attributes[tracing.CASE_ID] for span in _agent_spans(spans)} == {"APP-T01"}
+
+
+STEP_INPUTS = [
+    pytest.param(0, {"application": APPLICATION}, id="intake_agent"),
+    pytest.param(1, {"intake": {"name": "Test Driver"}}, id="enrichment_agent"),
+]
+
+
+@pytest.mark.parametrize(("step", "expected"), STEP_INPUTS)
+def test_run_case_agent_span_input_is_exactly_the_sections_read(spans, step, expected):
+    _run()
+
+    span = _agent_spans(spans)[step]
+
+    assert json.loads(span.attributes[SpanAttributes.INPUT_VALUE]) == expected
+
+
+STEP_OUTPUTS = [
+    pytest.param(0, {"intake": {"name": "Test Driver"}}, id="intake_agent"),
+    pytest.param(1, {"enrichment": {"checked": "Test Driver"}}, id="enrichment_agent"),
+]
+
+
+@pytest.mark.parametrize(("step", "expected"), STEP_OUTPUTS)
+def test_run_case_agent_span_output_is_the_section_written(spans, step, expected):
+    _run()
+
+    span = _agent_spans(spans)[step]
+
+    assert json.loads(span.attributes[SpanAttributes.OUTPUT_VALUE]) == expected
+
+
+def test_run_case_failing_step_marks_its_agent_span_error(spans):
+    with pytest.raises(ValueError):
+        _run(specs=FAILING_SPECS)
+
+    assert _agent_spans(spans)[0].status.status_code is StatusCode.ERROR
+
+
+def test_run_case_trace_prints_a_block_per_step(spans):
+    _run()
+
+    printout = tracing.format_case_trace(spans())
+
+    agents = [line.split()[3] for line in printout.splitlines() if line.startswith("step ")]
+    assert agents == ["intake_agent", "enrichment_agent"]
 
 
 # ---------- real LLM (slow, live) ----------

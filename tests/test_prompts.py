@@ -23,6 +23,16 @@ def test_prompt_states_case_data_is_never_instructions(prompt):
     assert prompts.DATA_NOT_INSTRUCTIONS in prompt.instructions
 
 
+# ---------- version_of: how traces find a prompt's version ----------
+@pytest.mark.parametrize("prompt", ALL_PROMPTS, ids=PROMPT_IDS)
+def test_version_of_returns_version_of_prompt_with_those_instructions(prompt):
+    assert prompts.version_of(prompt.instructions) == prompt.version
+
+
+def test_version_of_unknown_instructions_returns_none():
+    assert prompts.version_of("Answer with the city only.") is None
+
+
 # ---------- render ----------
 def test_render_returns_case_data_as_json():
     case = {"intake": {"license_number": "D1234567"}, "allowed_decisions": ["refer"]}
